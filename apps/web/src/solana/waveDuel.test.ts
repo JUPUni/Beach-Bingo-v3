@@ -8,7 +8,6 @@ import {
   createTransactionMessage,
   generateKeyPair,
   getAddressFromPublicKey,
-  getBase58Decoder,
   lamports,
   pipe,
   setTransactionMessageFeePayer,
@@ -17,7 +16,7 @@ import {
   type Address,
   type Instruction,
 } from '@solana/kit';
-import { commitSeed, createServerSeed, rooms } from '@beach-bingo/engine';
+import { commitSeed, createServerSeed, duelEntropy, rooms } from '@beach-bingo/engine';
 import { buildRoom } from '../rooms/live/protocol.ts';
 import {
   cancelRoomIx,
@@ -26,10 +25,13 @@ import {
   configureProgram,
   decodeConfig,
   decodeRoom,
+  GUEST_TIMEOUT_SLOTS,
   initConfigIx,
   joinRoomIx,
   openRoomIx,
+  revealGuestIx,
   roomAddress,
+  roomDeadline,
   settleIx,
   TIMEOUT_SLOTS,
   type RoomAccount,
@@ -37,13 +39,15 @@ import {
   transferAdminIx,
   type ConfigTerms,
 } from './waveDuel.ts';
+import { ROOM_CU } from './computeUnits.ts';
+import { openHallIx } from './waveHall.ts';
 
 /**
  * The program, run in LiteSVM from the compiled .so: the client's encodings against the real
  * instruction handlers, the money paths, and the promise that matters most: the chain pays the
  * player the engine names when it replays the same seed and entropy.
  *
- * Build the program first: `cd programs/wave_duel && cargo build-sbf`. Without the .so the suite
+ * Build the program first: `programs/wave_duel/build.sh`. Without the .so the suite
  * is skipped, so the rest of the tests run on a machine without the Solana toolchain.
  */
 const SO = new URL('../../../../programs/wave_duel/target/deploy/wave_duel.so', import.meta.url).pathname;
@@ -93,13 +97,19 @@ describe.skipIf(!existsSync(SO))('wave_duel on LiteSVM', () => {
     expect(result).toBeInstanceOf(FailedTransactionMetadata);
     expect((result as FailedTransactionMetadata).meta().logs().join('\n')).toContain(code);
   };
+  /** Print what an instruction used and hold the client's limit to at least 1.3× of it. */
+  const cu = (name: string, result: { computeUnitsConsumed(): bigint }, limit: number) => {
+    const used = Number(result.computeUnitsConsumed());
+    console.log(`${name}: ${used} CU, limit ${limit}`);
+    expect(used * 1.3).toBeLessThanOrEqual(limit);
+  };
   const readRoom = async (hostWallet: Wallet, code: string): Promise<RoomAccount | null> => {
     const pda = await roomAddress(hostWallet.address, code);
     const account = svm.getAccount(pda);
     return account.exists ? decodeRoom(pda, new Uint8Array(account.data), BigInt(account.lamports)) : null;
   };
   /** What the engine says about this room's round: the winners (0 host, 1 guest). */
-  const engineWinners = (room: RoomAccount, serverSeed: string): number[] => {
+  const engineWinners = (room: RoomAccount, serverSeed: string, guestSeed: string): number[] => {
     const state = buildRoom(
       rooms.ROOM_PRESETS.waveRush,
       room.commitment,
@@ -108,7 +118,7 @@ describe.skipIf(!existsSync(SO))('wave_duel on LiteSVM', () => {
         { id: 'host', name: 'Host', cards: 1 },
         { id: 'guest', name: 'Guest', cards: 1 },
       ],
-      room.entropy,
+      duelEntropy(room.commitment, guestSeed),
     );
     while (state.phase === 'drawing') rooms.drawNext(state);
     return state.wins[0]!.winners.map((w) => (w.playerId === 'host' ? 0 : 1));
@@ -118,10 +128,6 @@ describe.skipIf(!existsSync(SO))('wave_duel on LiteSVM', () => {
     svm = new LiteSVM();
     svm.addProgramFromFile(PROGRAM, SO);
     configureProgram(PROGRAM);
-    // The program reads the newest SlotHashes entry when a guest joins.
-    if (svm.getSlotHashes().length === 0) {
-      svm.setSlotHashes([{ slot: svm.getClock().slot, hash: getBase58Decoder().decode(new Uint8Array(32).fill(9)) }]);
-    }
     [admin, treasury, host, guest, stranger] = await Promise.all([wallet(), wallet(), wallet(), wallet(), wallet()]);
     for (const w of [admin, treasury, host, guest, stranger]) svm.airdrop(w.address, lamports(10n * SOL));
     await grantUpgradeAuthority(svm, PROGRAM, admin.address);
@@ -204,24 +210,33 @@ describe.skipIf(!existsSync(SO))('wave_duel on LiteSVM', () => {
     expect(room.lamports).toBeGreaterThan(STAKE);
     expect(hostBefore - balance(host)).toBeGreaterThan(STAKE); // stake plus rent plus the fee
 
-    await fails(host, [await joinRoomIx(host.address, room.address)], 'SameWallet');
+    const guestSeed = createServerSeed();
+    await fails(host, [await joinRoomIx(host.address, room, guestSeed)], 'SameWallet');
+    // The guest signs the terms it saw: any other stake or commitment at this address is refused.
+    await fails(guest, [await joinRoomIx(guest.address, { ...room, stake: STAKE / 2n }, guestSeed)], 'TermsChanged');
+    await fails(guest, [await joinRoomIx(guest.address, { ...room, commitment: 'cd'.repeat(32) }, guestSeed)], 'TermsChanged');
 
     const guestBefore = balance(guest);
-    await ok(guest, [await joinRoomIx(guest.address, room.address)]);
+    cu('join_room', await ok(guest, [await joinRoomIx(guest.address, room, guestSeed)]), ROOM_CU.join);
     room = (await readRoom(host, code))!;
     expect(room.state).toBe('ready');
     expect(room.guest).toBe(guest.address);
-    expect(room.entropy).not.toBe('0'.repeat(64));
+    expect(room.guestCommitment).toBe(commitSeed(guestSeed));
+    expect(room.entropy).toBeNull(); // nobody can work the round out from the chain yet
     expect(room.joinedSlot).toBeGreaterThan(0n);
     expect(guestBefore - balance(guest)).toBe(STAKE + TX_FEE);
 
     await fails(host, [await cancelRoomIx(host.address, room.address)], 'NotOpen');
-    await fails(stranger, [await settleIx(room, treasury.address, stranger.address, 'ab'.repeat(32))], 'BadReveal');
-    await fails(stranger, [await claimTimeoutIx(room, treasury.address, stranger.address)], 'TooEarly');
+    await fails(stranger, [await settleIx(room, stranger.address, 'ab'.repeat(32), guestSeed)], 'BadReveal');
+    await fails(stranger, [await settleIx(room, stranger.address, seed, 'ab'.repeat(32))], 'BadGuestReveal');
+    await fails(stranger, [await settleIx(room, stranger.address, seed, null)], 'GuestSeedMissing');
+    await fails(stranger, [await settleIx(room, stranger.address, seed, guestSeed, stranger.address)], 'TreasuryMismatch');
+    await fails(stranger, [await claimTimeoutIx(room, stranger.address)], 'TooEarly');
 
     // Anyone may settle with the real seed; a stranger does, so neither player pays for it.
     const before = { host: balance(host), guest: balance(guest), treasury: balance(treasury) };
-    const result = await ok(stranger, [await settleIx(room, treasury.address, stranger.address, seed)]);
+    const result = await ok(stranger, [await settleIx(room, stranger.address, seed, guestSeed)]);
+    cu('settle', result, ROOM_CU.settle);
     expect(result.logs().join('\n')).toContain('Instruction: Settle');
     expect(await readRoom(host, code)).toBeNull();
 
@@ -234,7 +249,7 @@ describe.skipIf(!existsSync(SO))('wave_duel on LiteSVM', () => {
       guest: balance(guest) - before.guest,
       treasury: balance(treasury) - before.treasury,
     };
-    const winners = engineWinners(room, seed);
+    const winners = engineWinners(room, seed, guestSeed);
     if (winners.length === 2) {
       expect(gained).toEqual({ host: prize / 2n, guest: prize / 2n, treasury: fee + (prize % 2n) });
     } else if (winners[0] === 0) {
@@ -244,21 +259,78 @@ describe.skipIf(!existsSync(SO))('wave_duel on LiteSVM', () => {
     }
   });
 
-  it('gives the guest the pot when the host never reveals', async () => {
+  /** A joined 1v1 room and both seeds. */
+  const joined = async (code: string) => {
+    const seed = createServerSeed();
+    const guestSeed = createServerSeed();
+    cu('open_room', await ok(host, [await openRoomIx(host.address, code, STAKE, commitSeed(seed))]), ROOM_CU.open);
+    await ok(guest, [await joinRoomIx(guest.address, (await readRoom(host, code))!, guestSeed)]);
+    return { seed, guestSeed, room: (await readRoom(host, code))! };
+  };
+  const pot = STAKE * 2n;
+  const fee = (pot * BigInt(FEE_BPS)) / 10_000n;
+
+  it('gives the guest the pot when the host never reveals, once the guest published its half', async () => {
     const code = 'TMQUT';
-    await ok(host, [await openRoomIx(host.address, code, STAKE, commitSeed(createServerSeed()))]);
-    let room = (await readRoom(host, code))!;
-    await ok(guest, [await joinRoomIx(guest.address, room.address)]);
-    room = (await readRoom(host, code))!;
-    await fails(guest, [await claimTimeoutIx(room, treasury.address, guest.address)], 'TooEarly');
-    svm.warpToSlot(room.joinedSlot + TIMEOUT_SLOTS + 1n);
+    const { guestSeed, room: before0 } = await joined(code);
+    await fails(stranger, [await revealGuestIx(stranger.address, before0.address, 'ab'.repeat(32))], 'BadGuestReveal');
+    cu('reveal_guest', await ok(guest, [await revealGuestIx(guest.address, before0.address, guestSeed)]), ROOM_CU.reveal);
+    const room = (await readRoom(host, code))!;
+    expect(room.entropy).toBe(duelEntropy(room.commitment, guestSeed));
+    // Publishing again cannot restart the host's clock.
+    await fails(guest, [await revealGuestIx(guest.address, room.address, guestSeed)], 'AlreadyRevealed');
+    expect(roomDeadline(room)).toEqual({ winner: 'guest', slot: room.revealedSlot + TIMEOUT_SLOTS });
+    await fails(guest, [await claimTimeoutIx(room, guest.address)], 'TooEarly');
+    svm.warpToSlot(roomDeadline(room).slot - 1n);
+    await fails(guest, [await claimTimeoutIx(room, guest.address)], 'TooEarly');
+    svm.warpToSlot(roomDeadline(room).slot + 1n);
     const before = { guest: balance(guest), treasury: balance(treasury) };
-    await ok(guest, [await claimTimeoutIx(room, treasury.address, guest.address)]);
-    const pot = STAKE * 2n;
-    const fee = (pot * BigInt(FEE_BPS)) / 10_000n;
+    cu('claim_timeout', await ok(guest, [await claimTimeoutIx(room, guest.address)]), ROOM_CU.claim);
     expect(balance(guest) - before.guest).toBe(pot - fee - TX_FEE);
     expect(balance(treasury) - before.treasury).toBe(fee);
     expect(await readRoom(host, code)).toBeNull();
+  });
+
+  it('settles with the host seed alone once the guest half is on chain, and pays whom the engine names', async () => {
+    const { seed, guestSeed, room: r0 } = await joined('RVADX');
+    await ok(guest, [await revealGuestIx(guest.address, r0.address, guestSeed)]);
+    const room = (await readRoom(host, 'RVADX'))!;
+    const before = { host: balance(host), guest: balance(guest) };
+    await ok(stranger, [await settleIx(room, stranger.address, seed, null)]);
+    const winners = engineWinners(room, seed, guestSeed);
+    const share = (pot - fee) / BigInt(winners.length);
+    expect(balance(host) - before.host - (room.lamports - pot)).toBe(winners.includes(0) ? share : 0n);
+    expect(balance(guest) - before.guest).toBe(winners.includes(1) ? share : 0n);
+  });
+
+  it('gives the host the pot when the guest never publishes its half, and not a slot sooner', async () => {
+    const { room } = await joined('GQNEX');
+    expect(roomDeadline(room)).toEqual({ winner: 'host', slot: room.joinedSlot + GUEST_TIMEOUT_SLOTS });
+    svm.warpToSlot(room.joinedSlot + TIMEOUT_SLOTS + 1n);
+    await fails(host, [await claimTimeoutIx(room, host.address)], 'TooEarly');
+    svm.warpToSlot(roomDeadline(room).slot + 1n);
+    const before = { host: balance(host), guest: balance(guest) };
+    await ok(host, [await claimTimeoutIx(room, host.address)]);
+    expect(balance(host) - before.host).toBe(pot - fee + (room.lamports - pot) - TX_FEE);
+    expect(balance(guest)).toBe(before.guest);
+  });
+
+  it('refuses a join signed for a room the host has since reopened on other terms', async () => {
+    // The attack: cancel while the guest's join is in flight and reopen the same address, dearer and with a chosen seed.
+    const code = 'SWAPX';
+    await ok(host, [await openRoomIx(host.address, code, 10_000_000n, commitSeed(createServerSeed()))]);
+    const agreed = (await readRoom(host, code))!;
+    const join = await joinRoomIx(guest.address, agreed, createServerSeed());
+    await ok(host, [await cancelRoomIx(host.address, agreed.address)]);
+    await ok(host, [await openRoomIx(host.address, code, SOL, commitSeed(createServerSeed()))]);
+    const before = balance(guest);
+    await fails(guest, [join], 'TermsChanged');
+    expect(before - balance(guest)).toBe(TX_FEE);
+    await ok(host, [await cancelRoomIx(host.address, agreed.address)]);
+    // Same stake, another seed: refused as well.
+    await ok(host, [await openRoomIx(host.address, code, 10_000_000n, commitSeed(createServerSeed()))]);
+    await fails(guest, [join], 'TermsChanged');
+    await ok(host, [await cancelRoomIx(host.address, agreed.address)]);
   });
 
   it('lets the host cancel before anyone joins, and nobody else', async () => {
@@ -267,8 +339,12 @@ describe.skipIf(!existsSync(SO))('wave_duel on LiteSVM', () => {
     await ok(host, [await openRoomIx(host.address, code, STAKE, commitSeed(createServerSeed()))]);
     const room = (await readRoom(host, code))!;
     await fails(stranger, [await cancelRoomIx(stranger.address, room.address)], 'ConstraintHasOne');
-    await ok(host, [await cancelRoomIx(host.address, room.address)]);
+    cu('cancel_room', await ok(host, [await cancelRoomIx(host.address, room.address)]), ROOM_CU.cancel);
     expect(await readRoom(host, code)).toBeNull();
     expect(before - balance(host)).toBe(2n * TX_FEE); // two transaction fees, nothing else
+  });
+
+  it('is built without halls: the instruction does not exist on mainnet', async () => {
+    await fails(host, [await openHallIx(host.address, 'NQHAX', STAKE, 4, 1, commitSeed(createServerSeed()))], 'InstructionFallbackNotFound');
   });
 });

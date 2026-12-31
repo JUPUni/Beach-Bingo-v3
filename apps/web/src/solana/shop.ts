@@ -13,7 +13,9 @@ import {
   getStructEncoder,
   getU16Decoder,
   getU32Decoder,
+  getU32Encoder,
   getU64Decoder,
+  getU64Encoder,
   getU8Decoder,
   getU8Encoder,
   getUtf8Encoder,
@@ -85,6 +87,12 @@ export function packPrice(price: bigint, discountBps: number): bigint {
   return paid > 0n ? paid : 1n;
 }
 
+/** What the buyer was shown: the program fails the purchase if the price rose or the pack shrank since. */
+export interface PackQuote {
+  maxPrice: bigint;
+  minCoins: number;
+}
+
 /** What a buyer pays for `pack` in SOL, or null when the pack is not sold for SOL. */
 export function solPackPrice(config: ConfigAccount, pack: number, seeker: boolean): bigint | null {
   const price = config.solPackPrices[pack];
@@ -96,7 +104,7 @@ export function solPackPrice(config: ConfigAccount, pack: number, seeker: boolea
 export function tokenPackPrice(config: ConfigAccount, entry: MintEntryAccount, pack: number, seeker: boolean): bigint | null {
   const price = entry.packPrices[pack];
   if (!price) return null;
-  return packPrice(price, entry.discountBps + (seeker ? config.seekerDiscountBps : 0));
+  return packPrice(price, seeker ? entry.discountBps + config.seekerDiscountBps : 0);
 }
 
 /* ---------- The CoinsBought event, read back from a confirmed purchase ---------- */
@@ -149,17 +157,19 @@ export async function fetchCoinsBought(rpc: SolanaRpc, signature: string): Promi
 }
 
 const meta = (addr: Address, role: AccountRole) => ({ address: addr, role });
-const packData = (d: Uint8Array, pack: number) =>
+const packData = (d: Uint8Array, pack: number, quote: PackQuote) =>
   getStructEncoder([
     ['d', fixEncoderSize(getBytesEncoder(), 8)],
     ['pack', getU8Encoder()],
-  ]).encode({ d, pack });
+    ['maxPrice', getU64Encoder()],
+    ['minCoins', getU32Encoder()],
+  ]).encode({ d, pack, ...quote });
 
 /** Anchor optional accounts: the program id stands for "none". Both SGT accounts or neither. */
 const seekerMetas = (proof: SeekerProof | null) =>
   proof ? [meta(proof.tokenAccount, AccountRole.READONLY), meta(proof.mint, AccountRole.READONLY)] : [meta(program(), AccountRole.READONLY), meta(program(), AccountRole.READONLY)];
 
-export async function buyPackIx(wallet: Address, treasury: Address, pack: number, proof: SeekerProof | null = null): Promise<Instruction> {
+export async function buyPackIx(wallet: Address, treasury: Address, pack: number, quote: PackQuote, proof: SeekerProof | null = null): Promise<Instruction> {
   return {
     programAddress: program(),
     accounts: [
@@ -170,12 +180,12 @@ export async function buyPackIx(wallet: Address, treasury: Address, pack: number
       meta(SYSTEM_PROGRAM, AccountRole.READONLY),
       ...seekerMetas(proof),
     ],
-    data: packData(DISC.buyPack, pack),
+    data: packData(DISC.buyPack, pack, quote),
   };
 }
 
 /** `treasury` is the config's treasury: the program pays its associated token account for the mint, derived at purchase time (so a treasury change moves token revenue too). */
-export async function buyPackTokenIx(wallet: Address, entry: MintEntryAccount, pack: number, proof: SeekerProof | null, treasury: Address): Promise<Instruction> {
+export async function buyPackTokenIx(wallet: Address, entry: MintEntryAccount, pack: number, quote: PackQuote, proof: SeekerProof | null, treasury: Address): Promise<Instruction> {
   return {
     programAddress: program(),
     accounts: [
@@ -190,6 +200,6 @@ export async function buyPackTokenIx(wallet: Address, entry: MintEntryAccount, p
       meta(SYSTEM_PROGRAM, AccountRole.READONLY),
       ...seekerMetas(proof),
     ],
-    data: packData(DISC.buyPackToken, pack),
+    data: packData(DISC.buyPackToken, pack, quote),
   };
 }

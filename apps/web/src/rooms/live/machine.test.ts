@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { commitSeed, rooms, type RoomPresetId } from '@beach-bingo/engine';
+import { commitSeed, createServerSeed, duelEntropy, rooms, type RoomPresetId } from '@beach-bingo/engine';
 import { LiveRoomMachine, type ChainView, type LiveEvent, type Wallet } from './machine.ts';
 import { buildRoom, START_LEAD_MS, type Connect, type LiveMessage, type NetHandlers } from './protocol.ts';
 
@@ -67,6 +67,8 @@ function wallet(coins = 1000): Wallet & { coins: number; won: number } {
 }
 
 const CODE = 'KRT7W';
+/** An escrow with only the host's deposit in it. */
+const open = (commitment: string) => ({ kind: 'room' as const, state: 'open' as const, guest: null, guestCommitment: null, entropy: null, commitment, joinedSlot: 0n, revealedSlot: 0n });
 const tick = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 function machine(hub: Hub, opts: { host: boolean; preset?: RoomPresetId; name: string; events?: LiveEvent[]; acceptStakes?: boolean }) {
@@ -389,14 +391,18 @@ describe('a live room', () => {
     expect(a.m.canStart).toBe(false);
 
     const guestWallet = '5'.repeat(32);
-    const entropy = 'ab'.repeat(32);
-    const view = { kind: 'room' as const, state: 'ready' as const, guest: guestWallet, entropy, commitment: a.m.commitment, joinedSlot: 10n };
-    b.m.seatTaken(guestWallet);
+    const guestSeed = createServerSeed();
+    const entropy = duelEntropy(a.m.commitment, guestSeed);
+    const view = { ...open(a.m.commitment), state: 'ready' as const, guest: guestWallet, guestCommitment: commitSeed(guestSeed), joinedSlot: 10n };
+    b.m.seatTaken(guestWallet, 1, guestSeed);
+    await tick(100);
+    expect(a.m.guestSeed).toBeNull(); // the chain does not show the join yet, so the guest keeps its half
+    a.m.setChain(view);
+    expect(a.m.canStart).toBe(false); // both deposits are in, but the guest's half has not arrived
     b.m.setChain(view);
     await tick(100);
     expect(a.m.peers.get(b.m.selfId)?.wallet).toBe(guestWallet);
-    expect(a.m.canStart).toBe(false); // the host has not read the chain yet
-    a.m.setChain(view);
+    expect(a.m.guestSeed).toBe(guestSeed);
     expect(a.m.canStart).toBe(true);
 
     a.m.start();
@@ -416,20 +422,51 @@ describe('a live room', () => {
     expect(again.players[0]!.cards[0]!.cells).toEqual(a.m.room!.players[0]!.cards[0]!.cells);
   });
 
-  it('refuses a staked start whose entropy is not the one on chain', async () => {
+  it('refuses a staked start whose entropy is not the one both seeds give', async () => {
     const { a, b } = await lobby(hub, 'waveRush');
     const stake = { kind: 'room' as const, lamports: '100000000', host: '2'.repeat(32), program: '3'.repeat(32), room: '4'.repeat(32) };
     a.m.setStake(stake, stake.host);
     await tick(100);
     const guestWallet = '5'.repeat(32);
-    b.m.seatTaken(guestWallet);
-    b.m.setChain({ kind: 'room', state: 'ready', guest: guestWallet, entropy: 'cd'.repeat(32), commitment: a.m.commitment, joinedSlot: 10n });
+    const guestSeed = createServerSeed();
+    const view = { ...open(a.m.commitment), state: 'ready' as const, guest: guestWallet, guestCommitment: commitSeed(guestSeed), joinedSlot: 10n };
+    b.m.seatTaken(guestWallet, 1, guestSeed);
+    b.m.setChain(view);
     await tick(100);
-    a.m.setChain({ kind: 'room', state: 'ready', guest: guestWallet, entropy: 'ab'.repeat(32), commitment: a.m.commitment, joinedSlot: 10n });
-    a.m.start();
+    // A crafted host: the right seed, but a round drawn from another client seed.
+    const roster = [
+      { id: a.m.selfId, name: 'Ana', cards: 1 },
+      { id: b.m.selfId, name: 'Bo', cards: 1 },
+    ];
+    hub.inject(CODE, a.m.selfId, { t: 'start', round: 1, serverSeed: a.m.hostSeed!, startAt: Date.now() + START_LEAD_MS, roster, entropy: 'cd'.repeat(32) });
     await tick(100);
     expect(b.m.status).toBe('error');
     expect(b.m.error).toMatch(/entropy/);
+  });
+
+  it('takes a guest seed only when it is the one the guest committed to on chain', async () => {
+    const { a, b } = await lobby(hub, 'waveRush');
+    const stake = { kind: 'room' as const, lamports: '100000000', host: '2'.repeat(32), program: '3'.repeat(32), room: '4'.repeat(32) };
+    a.m.setStake(stake, stake.host);
+    await tick(100);
+    a.m.setChain({ ...open(a.m.commitment), state: 'ready', guest: '5'.repeat(32), guestCommitment: commitSeed(createServerSeed()), joinedSlot: 10n });
+    hub.inject(CODE, b.m.selfId, { t: 'seed', round: 1, seed: createServerSeed() });
+    await tick(100);
+    expect(a.m.guestSeed).toBeNull();
+    expect(a.m.canStart).toBe(false);
+  });
+
+  it('starts from the seed the guest published on chain when its app is gone', async () => {
+    const { a, b } = await lobby(hub, 'waveRush');
+    const stake = { kind: 'room' as const, lamports: '100000000', host: '2'.repeat(32), program: '3'.repeat(32), room: '4'.repeat(32) };
+    a.m.setStake(stake, stake.host);
+    const guestSeed = createServerSeed();
+    await tick(100);
+    b.m.seatTaken('5'.repeat(32));
+    await tick(100);
+    a.m.setChain({ ...open(a.m.commitment), state: 'ready', guest: '5'.repeat(32), guestCommitment: commitSeed(guestSeed), joinedSlot: 10n, revealedSlot: 12n, entropy: duelEntropy(a.m.commitment, guestSeed) });
+    expect(a.m.roundEntropy).toBe(duelEntropy(a.m.commitment, guestSeed));
+    expect(a.m.canStart).toBe(true);
   });
 
   /* ---------- Staked halls: the roster is the chain's seats (wallets, join order), the client seed its entropy ---------- */

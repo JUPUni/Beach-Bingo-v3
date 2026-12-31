@@ -124,8 +124,10 @@ export type LiveMessage =
   | { t: 'me'; name: string; cards: number; wallet?: string }
   /** Host: which hall this is, the commitment for the coming round, the stake if there is one, and the currency (shells when absent: older builds). */
   | { t: 'room'; preset: RoomPresetId; round: number; commitment: string; playing: boolean; stake?: StakeInfo; currency?: Currency }
-  /** Host: the reveal that starts a round. Staked rooms carry the escrow's entropy as the client seed. */
-  | { t: 'start'; round: number; serverSeed: string; startAt: number; roster: RosterEntry[]; entropy?: string }
+  /** Guest of a staked 1v1 room, to the host alone: the secret seed its join committed to, once the join is on chain. */
+  | { t: 'seed'; round: number; seed: string }
+  /** Host: the reveal that starts a round. Staked rounds carry the client seed (`entropy`), and a 1v1 room the guest's seed it comes from. */
+  | { t: 'start'; round: number; serverSeed: string; startAt: number; roster: RosterEntry[]; entropy?: string; guestSeed?: string }
   /** Any player in a duel: BINGO on my card `card` with `ball` balls on the table. */
   | { t: 'claim'; round: number; card: number; ball: number };
 
@@ -184,10 +186,13 @@ export function parseMessage(raw: unknown): LiveMessage | null {
       }
       return msg;
     }
+    case 'seed':
+      return isInt(raw.round, 1, 1_000_000) && isHex64(raw.seed) ? { t: 'seed', round: raw.round, seed: raw.seed } : null;
     case 'start': {
       if (!isInt(raw.round, 1, 1_000_000) || !isHex64(raw.serverSeed)) return null;
       if (typeof raw.startAt !== 'number' || !Number.isFinite(raw.startAt)) return null;
       if (raw.entropy !== undefined && !isHex64(raw.entropy)) return null;
+      if (raw.guestSeed !== undefined && !isHex64(raw.guestSeed)) return null;
       if (!Array.isArray(raw.roster) || raw.roster.length < 1 || raw.roster.length > 500) return null;
       const roster: RosterEntry[] = [];
       const seen = new Set<string>();
@@ -196,7 +201,15 @@ export function parseMessage(raw: unknown): LiveMessage | null {
         seen.add(e.id);
         roster.push({ id: e.id, name: cleanName(e.name), cards: e.cards });
       }
-      return { t: 'start', round: raw.round, serverSeed: raw.serverSeed, startAt: raw.startAt, roster, ...(raw.entropy !== undefined ? { entropy: raw.entropy } : {}) };
+      return {
+        t: 'start',
+        round: raw.round,
+        serverSeed: raw.serverSeed,
+        startAt: raw.startAt,
+        roster,
+        ...(raw.entropy !== undefined ? { entropy: raw.entropy } : {}),
+        ...(raw.guestSeed !== undefined ? { guestSeed: raw.guestSeed } : {}),
+      };
     }
     case 'claim':
       return isInt(raw.round, 1, 1_000_000) && isInt(raw.card, 0, 5) && isInt(raw.ball, 1, 90)

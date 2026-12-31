@@ -17,6 +17,31 @@ import { stakeChoices, type StakeChoice } from './stakeTokens.ts';
  * flag and the credits of a token round), and the one-at-a-time action wrapper with its toasts.
  */
 export const POLL_MS = 4000;
+/** While the balls are drawn nothing on chain can change the round: look less often. */
+export const PLAYING_POLL_MS = 15_000;
+
+/** Call `poll` now and then every few seconds, easing off during the draw and stopping while the app is in the background. */
+function usePolling(m: LiveRoomMachine, key: string | null, poll: () => Promise<unknown>): void {
+  useEffect(() => {
+    if (!key) return;
+    let last = 0;
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const every = m.status === 'countdown' || m.status === 'drawing' ? PLAYING_POLL_MS : POLL_MS;
+      if (Date.now() - last < every) return;
+      last = Date.now();
+      // The RPC is down or slow: the next tick tries again.
+      poll().catch(() => undefined);
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [m, key, poll]);
+}
 
 export function useStakeChoices(): { config: duel.ConfigAccount | null; choices: StakeChoice[] } {
   const [config, setConfig] = useState<duel.ConfigAccount | null>(null);
@@ -37,8 +62,17 @@ export function useStakeChoices(): { config: duel.ConfigAccount | null; choices:
 
 export const roomView = (room: duel.RoomAccount | null, commitment: string): ChainView =>
   room
-    ? { kind: 'room', state: room.state, guest: room.guest, entropy: room.state === 'ready' ? room.entropy : null, commitment: room.commitment, joinedSlot: room.joinedSlot }
-    : { kind: 'room', state: 'closed', guest: null, entropy: null, commitment, joinedSlot: 0n };
+    ? {
+        kind: 'room',
+        state: room.state,
+        guest: room.guest,
+        guestCommitment: room.guestCommitment,
+        entropy: room.entropy,
+        commitment: room.commitment,
+        joinedSlot: room.joinedSlot,
+        revealedSlot: room.revealedSlot,
+      }
+    : { kind: 'room', state: 'closed', guest: null, guestCommitment: null, entropy: null, commitment, joinedSlot: 0n, revealedSlot: 0n };
 
 export const hallView = (hall: halls.HallAccount | null, commitment: string): ChainView =>
   hall
@@ -51,28 +85,14 @@ export function useRoomAccount(m: LiveRoomMachine, roomKey: string | null) {
   const [slot, setSlot] = useState<bigint | null>(null);
   const read = useCallback(async () => {
     if (!roomKey) return null;
-    const r = await duel.fetchRoom(rpc, address(roomKey));
+    const { rooms, slot: at } = await duel.fetchRooms(rpc, [address(roomKey)]);
+    const r = rooms[0] ?? null;
     setRoom(r);
+    setSlot(at);
     m.setChain(roomView(r, m.commitment));
-    if (r?.state === 'ready') setSlot(await duel.currentSlot(rpc));
     return r;
   }, [roomKey, m]);
-  useEffect(() => {
-    if (!roomKey) return;
-    let stopped = false;
-    const poll = () =>
-      read().catch(() => {
-        /* the RPC is down or slow: the next tick tries again */
-      });
-    void poll();
-    const id = window.setInterval(() => {
-      if (!stopped) void poll();
-    }, POLL_MS);
-    return () => {
-      stopped = true;
-      window.clearInterval(id);
-    };
-  }, [roomKey, read]);
+  usePolling(m, roomKey, read);
   return { room, slot, read };
 }
 
@@ -88,22 +108,7 @@ export function useHallAccount(m: LiveRoomMachine, hallKey: string | null) {
     if (h?.state === 'locked') setSlot(await duel.currentSlot(rpc));
     return h;
   }, [hallKey, m]);
-  useEffect(() => {
-    if (!hallKey) return;
-    let stopped = false;
-    const poll = () =>
-      read().catch(() => {
-        /* retry on the next tick */
-      });
-    void poll();
-    const id = window.setInterval(() => {
-      if (!stopped) void poll();
-    }, POLL_MS);
-    return () => {
-      stopped = true;
-      window.clearInterval(id);
-    };
-  }, [hallKey, read]);
+  usePolling(m, hallKey, read);
   return { hall, slot, read };
 }
 

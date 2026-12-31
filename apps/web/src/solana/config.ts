@@ -44,6 +44,12 @@ export const CHAIN_SHOP_ENABLED = WAVE_DUEL_PROGRAM !== null;
  */
 export const ONCHAIN_STAKES_ENABLED = import.meta.env.VITE_ENABLE_ONCHAIN_STAKES === 'true' && WAVE_DUEL_PROGRAM !== null;
 
+/**
+ * Tables of up to eight ("halls") are a devnet demonstration only: the mainnet program is built
+ * without them (docs/SECURITY-REVIEW.md), so the picker shows them only with `VITE_ENABLE_HALLS=true`.
+ */
+export const HALLS_ENABLED = ONCHAIN_STAKES_ENABLED && import.meta.env.VITE_ENABLE_HALLS === 'true';
+
 /** True inside the Solana Mobile dApp Store WebView shell (`npx solana-mobile webshell`). */
 export function isWebShell(): boolean {
   return typeof navigator !== 'undefined' && navigator.userAgent.includes('Solana Mobile Web Shell');

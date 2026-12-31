@@ -47,10 +47,10 @@ import {
  * promise that matters most: the chain pays each seat exactly what the engine's replay of the
  * same seed, roster and entropy says.
  *
- * Build the program first: `cd programs/wave_duel && cargo build-sbf`. Without the .so the suite
+ * Build the program first: `programs/wave_duel/build.sh`. Without the .so the suite
  * is skipped, so the rest of the tests run on a machine without the Solana toolchain.
  */
-const SO = new URL('../../../../programs/wave_duel/target/deploy/wave_duel.so', import.meta.url).pathname;
+const SO = new URL('../../../../programs/wave_duel/target/deploy/wave_duel_halls.so', import.meta.url).pathname;
 const PROGRAM = '6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH' as Address;
 const SOL = 1_000_000_000n;
 const STAKE = 100_000_000n; // 0.1 SOL per card

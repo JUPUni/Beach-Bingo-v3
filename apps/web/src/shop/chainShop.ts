@@ -7,7 +7,7 @@ import { fetchConfig, NO_KEY, PACKS, type ConfigAccount, type SolanaRpc } from '
 import { ataAddress, fetchMintEntries, type MintEntryAccount, type SeekerProof } from '../solana/waveToken.ts';
 import { clearPendingPurchase, PendingPurchaseError, readPendingPurchase } from './pendingPurchase.ts';
 import { pendingPurchaseCoins, pendingStateOf, sendPurchase } from './purchaseFlow.ts';
-import type { Balances, Catalogue, Mint, Offer, Pack, PendingSettlement, Shop } from './shop.ts';
+import { quote, type Balances, type Catalogue, type Mint, type Offer, type Pack, type PendingSettlement, type Shop } from './shop.ts';
 
 /**
  * The Coin Shop sold by the `wave_duel` program (`buy_pack` for SOL, `buy_pack_token` for a
@@ -108,13 +108,15 @@ export function createChainShop(deps: ChainShopDeps): Shop {
       const pack = cat.packs[index];
       if (!pack?.offers[mint]) throw new Error(`This pack is not sold in ${mint}`);
       const proof = proofFor(config!);
+      // The price and the coins the popup showed: a repricing that lands first fails the purchase.
+      const shown = { maxPrice: quote(pack, mint, proof !== null, cat.seekerDiscountBps)!, minCoins: pack.coins };
       const ix =
         mint === 'SOL'
-          ? await buyPackIx(deps.wallet, config!.treasury, index, proof)
-          : await buyPackTokenIx(deps.wallet, cat.mints[mint]!, index, proof, config!.treasury);
+          ? await buyPackIx(deps.wallet, config!.treasury, index, shown, proof)
+          : await buyPackTokenIx(deps.wallet, cat.mints[mint]!, index, shown, proof, config!.treasury);
       const before = await fetchBuyer(deps.rpc, deps.wallet);
       // The compute limit and the priority fee go first (solana/computeBudget.ts).
-      const { signature, pending } = await sendPurchase(deps.rpc, deps.signer, [...(await purchaseBudgetIxs(deps.rpc)), ix], { wallet: deps.wallet, packId: id, mint, coinsTotalBefore: before?.coinsTotal ?? 0n });
+      const { signature, pending } = await sendPurchase(deps.rpc, deps.signer, [...(await purchaseBudgetIxs(deps.rpc, [ix])), ix], { wallet: deps.wallet, packId: id, mint, coinsTotalBefore: before?.coinsTotal ?? 0n });
       // Confirmed: the coins from the event, else the Buyer's growth. If the chain cannot be read
       // right now the record stays, and the next open credits them.
       let coins: number | null = null;

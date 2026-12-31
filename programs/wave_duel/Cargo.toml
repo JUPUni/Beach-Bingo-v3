@@ -11,6 +11,9 @@ name = "wave_duel"
 
 [features]
 default = []
+# The multi-player hall instructions. Off for mainnet: a hall needs randomness no player can steer
+# (see docs/SECURITY-REVIEW.md). Devnet and the hall tests build with it.
+halls = []
 cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []

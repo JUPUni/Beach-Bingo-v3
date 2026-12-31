@@ -40,7 +40,7 @@ import {
   setTransactionMessageFeePayer,
   type TransactionSendingSigner,
 } from '@solana/kit';
-import { sha256Hex } from '@beach-bingo/engine';
+import { commitSeed, sha256Hex } from '@beach-bingo/engine';
 
 /** Vite injects `import.meta.env`; scripts and tests run without it. */
 const env: Record<string, string | undefined> = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
@@ -64,11 +64,13 @@ export const SYSTEM_PROGRAM = address('11111111111111111111111111111111');
 export const LAMPORTS_PER_SOL = 1_000_000_000;
 /** The program's bounds (lib.rs MIN_STAKE / MAX_STAKE). */
 export const MIN_STAKE = 1_000_000n;
-export const MAX_STAKE = 100_000_000_000n;
+export const MAX_STAKE = 1_000_000_000n;
 /** Stake presets for the lobby, in lamports. */
 export const STAKE_PRESETS = [10_000_000n, 25_000_000n, 50_000_000n, 100_000_000n, 250_000_000n] as const;
-/** lib.rs TIMEOUT_SLOTS: the host forfeits after this many slots without a reveal. */
+/** lib.rs TIMEOUT_SLOTS: the host forfeits this many slots after the guest's seed is on chain. */
 export const TIMEOUT_SLOTS = 3_000n;
+/** lib.rs GUEST_TIMEOUT_SLOTS: the guest forfeits this many slots after its join without its seed. */
+export const GUEST_TIMEOUT_SLOTS = 9_000n;
 /** Coin packs in the shop (lib.rs PACKS) and the sizes `init_config` starts with. */
 export const PACKS = 4;
 export const DEFAULT_PACK_COINS = [5_000, 15_000, 40_000, 100_000] as const;
@@ -91,6 +93,7 @@ const DISC = {
   openRoom: discriminator('global:open_room'),
   joinRoom: discriminator('global:join_room'),
   cancelRoom: discriminator('global:cancel_room'),
+  revealGuest: discriminator('global:reveal_guest'),
   settle: discriminator('global:settle'),
   claimTimeout: discriminator('global:claim_timeout'),
   configAccount: discriminator('account:Config'),
@@ -146,7 +149,12 @@ export interface RoomAccount {
   settled: boolean;
   createdSlot: bigint;
   joinedSlot: bigint;
-  entropy: string;
+  /** The round's client seed, or null until the guest's seed is on chain (`reveal_guest`). */
+  entropy: string | null;
+  /** SHA-256 of the guest's secret seed, given with its join; null while the room is open. */
+  guestCommitment: string | null;
+  /** When the guest's seed landed on chain; 0 until then. */
+  revealedSlot: bigint;
   lamports: bigint;
   /** Snapshot taken when the room opened: an admin change never touches a running round. */
   feeBps: number;
@@ -208,6 +216,8 @@ const roomDecoder = getStructDecoder([
   ['seeker', getBooleanDecoder()],
   ['credits', getArrayDecoder(getU64Decoder(), { size: 2 })],
   ['treasuryCredit', getU64Decoder()],
+  ['guestCommitment', fixDecoderSize(getBytesDecoder(), 32)],
+  ['revealedSlot', getU64Decoder()],
 ]);
 
 const configDecoder = getStructDecoder([
@@ -230,7 +240,8 @@ const NO_GUEST = NO_KEY;
 
 async function accountBytes(rpc: SolanaRpc, addr: Address): Promise<{ data: Uint8Array; lamports: bigint } | null> {
   const { value } = await rpc.getAccountInfo(addr, { encoding: 'base64' }).send();
-  if (!value) return null;
+  // Only the program's own accounts say anything about a stake; anybody can fill another account with the same bytes.
+  if (!value || value.owner !== program()) return null;
   return { data: getBase64Encoder().encode(value.data[0]) as Uint8Array, lamports: BigInt(value.lamports) };
 }
 
@@ -249,7 +260,9 @@ export function decodeRoom(addr: Address, data: Uint8Array, lamports: bigint): R
     settled: r.state === 2,
     createdSlot: r.createdSlot,
     joinedSlot: r.joinedSlot,
-    entropy: bytesToHex(r.entropy),
+    entropy: r.revealedSlot > 0n ? bytesToHex(r.entropy) : null,
+    guestCommitment: r.guest === NO_GUEST ? null : bytesToHex(r.guestCommitment),
+    revealedSlot: r.revealedSlot,
     lamports,
     feeBps: r.feeBps,
     treasury: r.treasury,
@@ -281,6 +294,13 @@ export function decodeConfig(data: Uint8Array): ConfigAccount | null {
 export async function fetchRoom(rpc: SolanaRpc, addr: Address): Promise<RoomAccount | null> {
   const found = await accountBytes(rpc, addr);
   return found ? decodeRoom(addr, found.data, found.lamports) : null;
+}
+
+/** Several rooms and the slot they were read at, in one request (null where there is none). */
+export async function fetchRooms(rpc: SolanaRpc, addrs: readonly Address[]): Promise<{ rooms: (RoomAccount | null)[]; slot: bigint }> {
+  const { context, value } = await rpc.getMultipleAccounts([...addrs], { encoding: 'base64' }).send();
+  const rooms = value.map((a, i) => (a && a.owner === program() ? decodeRoom(addrs[i]!, getBase64Encoder().encode(a.data[0]) as Uint8Array, BigInt(a.lamports)) : null));
+  return { rooms, slot: context.slot };
 }
 
 export async function fetchConfig(rpc: SolanaRpc): Promise<ConfigAccount | null> {
@@ -381,17 +401,60 @@ export async function openRoomIx(host: Address, code: string, stake: bigint, com
   };
 }
 
-export async function joinRoomIx(guest: Address, room: Address): Promise<Instruction> {
+/** What a guest agrees to when it joins: the program refuses the join if the room no longer matches. */
+export interface JoinTerms {
+  address: Address;
+  stake: bigint;
+  /** The host's commitment, as the guest's own screen holds it. */
+  commitment: string;
+}
+
+/** The arguments of `join_room` and `join_room_token`: the terms, then SHA-256 of the guest's seed. */
+export function joinData(d: Uint8Array, terms: JoinTerms, guestSeedHex: string): Uint8Array {
+  return getStructEncoder([
+    ['d', fixEncoderSize(getBytesEncoder(), 8)],
+    ['stake', getU64Encoder()],
+    ['commitment', fixEncoderSize(getBytesEncoder(), 32)],
+    ['guestCommitment', fixEncoderSize(getBytesEncoder(), 32)],
+  ]).encode({ d, stake: terms.stake, commitment: hexBytes(terms.commitment), guestCommitment: hexBytes(commitSeed(guestSeedHex)) }) as Uint8Array;
+}
+
+/** The arguments of `settle` and `settle_token`: the host's seed, and the guest's unless it is on chain. */
+export function settleData(d: Uint8Array, serverSeedHex: string, guestSeedHex: string | null): Uint8Array {
+  const out = new Uint8Array(guestSeedHex ? 73 : 41);
+  out.set(d, 0);
+  out.set(hexBytes(serverSeedHex), 8);
+  // Borsh `Option<[u8; 32]>`: a tag byte, then the bytes when there are any.
+  if (guestSeedHex) {
+    out[40] = 1;
+    out.set(hexBytes(guestSeedHex), 41);
+  }
+  return out;
+}
+
+/** The guest matches the stake and commits to `guestSeedHex`, which it must keep until the round settles. */
+export async function joinRoomIx(guest: Address, terms: JoinTerms, guestSeedHex: string): Promise<Instruction> {
   return {
     programAddress: program(),
     accounts: [
       meta(await configAddress(), AccountRole.READONLY),
-      meta(room, AccountRole.WRITABLE),
+      meta(terms.address, AccountRole.WRITABLE),
       meta(guest, AccountRole.WRITABLE_SIGNER),
-      meta(SLOT_HASHES, AccountRole.READONLY),
       meta(SYSTEM_PROGRAM, AccountRole.READONLY),
     ],
-    data: DISC.joinRoom,
+    data: joinData(DISC.joinRoom, terms, guestSeedHex),
+  };
+}
+
+/** Publish the guest's seed (SOL and token rooms alike): the host's 20 minutes to reveal start here. */
+export async function revealGuestIx(payer: Address, room: Address, guestSeedHex: string): Promise<Instruction> {
+  return {
+    programAddress: program(),
+    accounts: [meta(room, AccountRole.WRITABLE), meta(payer, AccountRole.READONLY_SIGNER)],
+    data: getStructEncoder([
+      ['d', fixEncoderSize(getBytesEncoder(), 8)],
+      ['seed', fixEncoderSize(getBytesEncoder(), 32)],
+    ]).encode({ d: DISC.revealGuest, seed: hexBytes(guestSeedHex) }),
   };
 }
 
@@ -415,16 +478,18 @@ async function settleAccounts(room: RoomAccount, treasury: Address, settler: Add
   ];
 }
 
-export async function settleIx(room: RoomAccount, treasury: Address, settler: Address, serverSeedHex: string): Promise<Instruction> {
-  const data = getStructEncoder([
-    ['d', fixEncoderSize(getBytesEncoder(), 8)],
-    ['seed', fixEncoderSize(getBytesEncoder(), 32)],
-  ]).encode({ d: DISC.settle, seed: hexBytes(serverSeedHex) });
-  return { programAddress: program(), accounts: await settleAccounts(room, treasury, settler), data };
+/** Reveal and pay. The treasury is the room's own snapshot: the config's may have moved since. */
+export async function settleIx(room: RoomAccount, settler: Address, serverSeedHex: string, guestSeedHex: string | null, treasury: Address = room.treasury): Promise<Instruction> {
+  return { programAddress: program(), accounts: await settleAccounts(room, treasury, settler), data: settleData(DISC.settle, serverSeedHex, guestSeedHex) };
 }
 
-export async function claimTimeoutIx(room: RoomAccount, treasury: Address, settler: Address): Promise<Instruction> {
+export async function claimTimeoutIx(room: RoomAccount, settler: Address, treasury: Address = room.treasury): Promise<Instruction> {
   return { programAddress: program(), accounts: await settleAccounts(room, treasury, settler), data: DISC.claimTimeout };
+}
+
+/** Who may claim a joined room somebody left, and from which slot: the guest once its seed is on chain, the host until then. */
+export function roomDeadline(room: Pick<RoomAccount, 'joinedSlot' | 'revealedSlot'>): { winner: 'host' | 'guest'; slot: bigint } {
+  return room.revealedSlot > 0n ? { winner: 'guest', slot: room.revealedSlot + TIMEOUT_SLOTS } : { winner: 'host', slot: room.joinedSlot + GUEST_TIMEOUT_SLOTS };
 }
 
 /* ---------- Sending ---------- */
@@ -449,7 +514,7 @@ export async function send(rpc: SolanaRpc, signer: TransactionSendingSigner, ins
   );
   const signatureBytes = await signAndSendTransactionMessageWithSigners(message);
   const signature = getBase58Decoder().decode(signatureBytes);
-  await confirm(rpc, signature);
+  await confirm(rpc, signature, blockhash.lastValidBlockHeight);
   return { signature, explorer: explorerUrl(signature) };
 }
 
@@ -464,26 +529,41 @@ export async function sendSigned(rpc: SolanaRpc, feePayer: Address, keyPairs: Cr
   );
   const signed = await signTransaction(keyPairs, compileTransaction(message));
   const signature = await rpc.sendTransaction(getBase64EncodedWireTransaction(signed), { encoding: 'base64', preflightCommitment: 'confirmed' }).send();
-  await confirm(rpc, signature);
+  await confirm(rpc, signature, blockhash.lastValidBlockHeight);
   return { signature, explorer: explorerUrl(signature) };
 }
 
-async function confirm(rpc: SolanaRpc, signature: string, timeoutMs = 90_000): Promise<void> {
+/** The transaction's blockhash ran out before it landed: it never will, so trying again cannot pay twice. */
+export const EXPIRED = 'The transaction expired before it landed, so nothing was sent. Try again.';
+/** No answer either way: it may still have landed, so look before trying again. */
+export const UNCONFIRMED = 'The network did not confirm this in time. It may still have gone through: check before you try again.';
+
+/**
+ * Wait until a transaction is confirmed, fails, or can no longer land. The end is the chain's own
+ * (the blockhash's last valid block height), not a guess at a number of seconds, so "try again" is
+ * only ever said when a second try cannot pay twice.
+ */
+export async function confirm(rpc: SolanaRpc, signature: string, lastValidBlockHeight: bigint, { pollMs = 1_000, timeoutMs = 150_000 } = {}): Promise<void> {
   const started = Date.now();
-  let wait = 1500;
+  let wait = pollMs;
+  let expired = false;
   for (;;) {
+    let status: { err: unknown; confirmationStatus: string | null } | null | undefined;
     try {
-      const { value } = await rpc.getSignatureStatuses([signature as never]).send();
-      const status = value[0];
-      if (status?.err) throw new Error(`transaction failed: ${JSON.stringify(status.err)}`);
-      if (status && (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized')) return;
-      wait = 1500;
+      const { value } = await rpc.getSignatureStatuses([signature as never], { searchTransactionHistory: expired }).send();
+      status = value[0] as typeof status;
+      // The height is read before the last look, so a transaction in the final block is still seen.
+      if (!status && expired) throw new Error(EXPIRED);
+      if (!status) expired = (await rpc.getBlockHeight({ commitment: 'confirmed' }).send()) > lastValidBlockHeight;
+      wait = pollMs;
     } catch (e) {
+      if (e instanceof Error && e.message === EXPIRED) throw e;
       // Public RPCs rate-limit (429) and hiccup; a failed status read is not a failed transaction.
-      if (e instanceof Error && e.message.startsWith('transaction failed')) throw e;
-      wait = Math.min(wait * 2, 8000);
+      wait = Math.min(wait * 2, 8_000);
     }
-    if (Date.now() - started > timeoutMs) throw new Error('transaction not confirmed in time');
+    if (status?.err) throw new Error(`transaction failed: ${JSON.stringify(status.err, (_, v: unknown) => (typeof v === 'bigint' ? v.toString() : v))}`);
+    if (status && (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized')) return;
+    if (Date.now() - started > timeoutMs) throw new Error(UNCONFIRMED);
     await new Promise((r) => setTimeout(r, wait));
   }
 }

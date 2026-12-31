@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   useConnect,
   useConnectedWallet,
@@ -16,12 +16,14 @@ import { Popup } from '../ui/Popup.tsx';
 import { toast } from '../ui/toast.ts';
 import { Badges } from './Badges.tsx';
 import { walletClient } from './client.ts';
-import { CLUSTER, ONCHAIN_STAKES_ENABLED, isAndroid, isSeedVaultDevice, isWebShell, shellDeviceModel, shortAddress } from './config.ts';
+import { CLUSTER, ONCHAIN_STAKES_ENABLED, isAndroid, isSeedVaultDevice, isWebShell, shellDeviceModel, shortAddress, WAVE_DUEL_PROGRAM } from './config.ts';
 import { solBalance } from './seeker.ts';
 import { linkSeeker, refreshSeekerLink } from './seekerLink.ts';
 import { createSignInInput, verifySignInLocally } from './siws.ts';
 import { formatAmount } from './tokens.ts';
 import './wallet.css';
+
+const EscrowList = lazy(() => import('../rooms/live/EscrowList.tsx'));
 
 type UiWallet = ReturnType<typeof useWallets>[number];
 
@@ -239,6 +241,11 @@ export default function WalletPopup() {
               Disconnect
             </button>
           </div>
+          {WAVE_DUEL_PROGRAM && (
+            <Suspense fallback={null}>
+              <EscrowList account={connected.account} />
+            </Suspense>
+          )}
         </>
       )}
 

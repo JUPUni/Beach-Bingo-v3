@@ -1,11 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { address } from '@solana/kit';
 import { useConnectedWallet } from '@solana/kit-plugin-wallet/react';
 import { useWalletAccountTransactionSendingSigner } from '@solana/react';
+import { commitSeed, createServerSeed } from '@beach-bingo/engine';
 import { Segmented } from '../../games/common.tsx';
 import { Badges } from '../../solana/Badges.tsx';
 import { rpc, walletClient } from '../../solana/client.ts';
-import { CHAIN, CLUSTER, WAVE_DUEL_PROGRAM, shortAddress } from '../../solana/config.ts';
+import { sendBudgeted } from '../../solana/computeBudget.ts';
+import { ROOM_CU } from '../../solana/computeUnits.ts';
+import { CHAIN, CLUSTER, HALLS_ENABLED, WAVE_DUEL_PROGRAM, shortAddress } from '../../solana/config.ts';
+import { escrowStep, noteOtherSeed, readEscrows, saveEscrow, type EscrowRecord } from '../../solana/escrowRecords.ts';
 import { formatAmount, formatStake } from '../../solana/tokens.ts';
 import * as duel from '../../solana/waveDuel.ts';
 import * as halls from '../../solana/waveHall.ts';
@@ -15,7 +19,7 @@ import { GreenButton } from '../../ui/kit.tsx';
 import { toast } from '../../ui/toast.ts';
 import type { LiveRoomMachine } from './machine.ts';
 import { HALL_CARDS, HALL_PLAYERS } from './protocol.ts';
-import { needConfig } from './stakeConfig.ts';
+import { stepCopy, stepIx } from './roomActions.ts';
 import { stakeAllowed } from './stakeGate.ts';
 import { minutesUntil, useAct, useRoomAccount, useStakeChoices } from './stakeChain.ts';
 import { choiceFor, defaultChoice, feeLine, type StakeChoice } from './stakeTokens.ts';
@@ -40,6 +44,9 @@ const range = (min: number, max: number) => Array.from({ length: max - min + 1 }
 const SEATS = range(HALL_PLAYERS.min, HALL_PLAYERS.max);
 const CARDS = range(HALL_CARDS.min, HALL_CARDS.max);
 
+/** How long a guest waits with both deposits in before the panel offers to publish its half of the draw. */
+const QUIET_MS = 60_000;
+
 export default function StakePanel({ m }: { m: LiveRoomMachine }) {
   const connected = useConnectedWallet(walletClient);
   const openPopup = useGame((s) => s.openPopup);
@@ -48,6 +55,13 @@ export default function StakePanel({ m }: { m: LiveRoomMachine }) {
     return (
       <div className="stake">
         <p className="small-note">This stake is on a program this app does not know.</p>
+      </div>
+    );
+  }
+  if (m.stake?.kind === 'hall' && !HALLS_ENABLED) {
+    return (
+      <div className="stake">
+        <p className="small-note">Staked tables of more than two are not played in this app.</p>
       </div>
     );
   }
@@ -100,15 +114,28 @@ function StakeActions({ m, account }: { m: LiveRoomMachine; account: Connected['
   };
   const proof = seekerToken ? { tokenAccount: address(seekerToken.tokenAccount), mint: address(seekerToken.mint) } : null;
 
+  /** This side's secret and stake, stored before the wallet is asked to sign: without it the stake could not be settled after a reload. */
+  const keep = (role: EscrowRecord['role'], room: string, seed: string, lamports: string, mint: string | null) => {
+    const kept = saveEscrow({ room, program: duel.program(), cluster: CLUSTER, wallet, role, code: m.code, seed, lamports, ...(mint ? { mint } : {}), at: Date.now() });
+    if (!kept) throw new Error('This browser cannot keep the key to your stake (private window or full storage). Nothing was sent.');
+  };
+
   const openEscrow = () =>
     stakeAllowed() &&
     act('Escrow opened', async () => {
+      const room = await duel.roomAddress(wallet, m.code);
+      const announce = () =>
+        m.setStake({ kind: 'room', lamports: stakeAmount.toString(), host: wallet, program: duel.program(), room, ...(choice.mint ? { mint: choice.mint } : {}) }, wallet);
+      // An earlier tap may have landed after the wait ran out: the escrow is there already.
+      const already = await duel.fetchRoom(rpc, room);
+      if (already && already.commitment === m.commitment && already.stake === stakeAmount && already.mint === choice.mint) {
+        announce();
+        return null;
+      }
+      keep('host', room, m.hostSeed!, stakeAmount.toString(), choice.mint);
       const ix = choice.entry ? await tok.openRoomTokenIx(wallet, m.code, stakeAmount, m.commitment, choice.entry) : await duel.openRoomIx(wallet, m.code, stakeAmount, m.commitment);
-      const sent = await duel.send(rpc, signer, [ix]);
-      m.setStake(
-        { kind: 'room', lamports: stakeAmount.toString(), host: wallet, program: duel.program(), room: await duel.roomAddress(wallet, m.code), ...(choice.mint ? { mint: choice.mint } : {}) },
-        wallet,
-      );
+      const sent = await sendBudgeted(rpc, signer, [ix], choice.entry ? ROOM_CU.openToken : ROOM_CU.open);
+      announce();
       return sent.signature;
     });
 
@@ -135,60 +162,59 @@ function StakeActions({ m, account }: { m: LiveRoomMachine; account: Connected['
     stakeAllowed() &&
     act('Seat taken', async () => {
       const room = await current();
-      if (!room) throw new Error('The escrow is not open any more');
-      const sent = await duel.send(rpc, signer, [room.mint ? await tok.joinRoomTokenIx(wallet, room) : await duel.joinRoomIx(wallet, room.address)]);
-      await read();
-      m.seatTaken(wallet);
-      return sent.signature;
-    });
-
-  const cancel = () =>
-    act('Escrow cancelled', async () => {
-      const room = await current();
-      if (!room) {
-        m.clearStake();
-        return null;
+      if (!room || room.state !== 'open') throw new Error('The escrow is not open any more');
+      // What this screen showed is what gets signed; the program holds the room to the same terms when the join lands.
+      if (room.stake !== BigInt(stake!.lamports) || room.commitment !== m.commitment || room.host !== stake!.host || (room.mint ?? undefined) !== stake!.mint) {
+        throw new Error('This escrow is not the one your friend announced. Nothing was sent.');
       }
-      const sent = await duel.send(rpc, signer, [room.mint ? await tok.cancelRoomTokenIx(room) : await duel.cancelRoomIx(wallet, room.address)]);
-      m.clearStake();
-      return sent.signature;
-    });
-
-  const settle = () =>
-    act('Settled on chain', async () => {
-      if (!m.revealedSeed) return null;
-      const room = await current();
-      if (!room || room.settled) {
-        m.settled('closed');
-        toast('Already settled by the other player');
-        return null;
-      }
-      const ix = room.mint ? await tok.settleTokenIx(room, wallet, m.revealedSeed) : await duel.settleIx(room, (await needConfig(config)).treasury, wallet, m.revealedSeed);
-      const sent = await duel.send(rpc, signer, [ix]);
-      m.settled(sent.signature);
+      const seed = createServerSeed();
+      keep('guest', room.address, seed, stake!.lamports, room.mint);
+      const sent = await sendBudgeted(rpc, signer, [room.mint ? await tok.joinRoomTokenIx(wallet, room, seed) : await duel.joinRoomIx(wallet, room, seed)], room.mint ? ROOM_CU.joinToken : ROOM_CU.join);
+      m.seatTaken(wallet, 1, seed);
       await read().catch(() => undefined);
       return sent.signature;
     });
 
-  const claimTimeout = () =>
-    act('Pot claimed', async () => {
-      const room = await current();
-      if (!room) {
-        m.settled('closed');
+  // A deposit that landed after the wait ran out, or before a reload: take the seat it bought.
+  const guestCommitment = onChain?.guest === wallet ? onChain.guestCommitment : null;
+  useEffect(() => {
+    if (m.host || m.myWallet || !stake || !guestCommitment) return;
+    const mine = readEscrows().find((r) => r.room === stake.room && r.role === 'guest' && commitSeed(r.seed) === guestCommitment);
+    if (mine) m.seatTaken(wallet, 1, mine.seed);
+  }, [m, m.myWallet, stake, guestCommitment, wallet]);
+
+  // With the other side's half stored too, this device can settle by itself later.
+  const theirs = m.host ? m.guestSeed : m.revealedSeed;
+  useEffect(() => {
+    if (stake && theirs) noteOtherSeed(stake.room, theirs);
+  }, [stake, theirs]);
+
+  /** My record of this stake, as the escrow stands: what I can do about it now. */
+  const mySeed = m.host ? m.hostSeed : m.guestSeed;
+  const mine: EscrowRecord | null =
+    stake && m.myWallet === wallet && mySeed
+      ? { room: stake.room, program: stake.program, cluster: CLUSTER, wallet, role: m.host ? 'host' : 'guest', code: m.code, seed: mySeed, ...(theirs ? { otherSeed: theirs } : {}), lamports: stake.lamports, at: 0 }
+      : null;
+  const step = mine && onChain && slot !== null ? escrowStep(mine, onChain, slot) : null;
+
+  /** Do what the escrow allows this side right now; every write starts from a fresh read. */
+  const doStep = (label: string) =>
+    act(label, async () => {
+      if (!mine) return null;
+      const { rooms, slot: at } = await duel.fetchRooms(rpc, [address(mine.room)]);
+      const room = rooms[0] ?? null;
+      const now = escrowStep(mine, room, at);
+      if (!room || now.kind === 'gone') {
+        if (m.status === 'lobby' && m.host) m.clearStake();
+        else m.settled('closed');
+        toast('Already closed on chain');
         return null;
       }
-      const ix = room.mint ? await tok.claimTimeoutTokenIx(room, wallet) : await duel.claimTimeoutIx(room, (await needConfig(config)).treasury, wallet);
-      const sent = await duel.send(rpc, signer, [ix]);
-      m.settled(sent.signature);
-      await read().catch(() => undefined);
-      return sent.signature;
-    });
-
-  const claimCredit = () =>
-    act('Share claimed', async () => {
-      const room = await current();
-      if (!room?.mint) return null;
-      const sent = await duel.send(rpc, signer, [await tok.claimCreditIx(room, room.host === wallet ? 0 : 1, wallet)]);
+      const todo = await stepIx(room, now, wallet);
+      if (!todo) return null;
+      const sent = await sendBudgeted(rpc, signer, [todo.ix], todo.units);
+      if (now.kind === 'cancel') m.clearStake();
+      else if (now.kind === 'settle' || now.kind === 'claim') m.settled(sent.signature);
       await read().catch(() => undefined);
       return sent.signature;
     });
@@ -197,7 +223,7 @@ function StakeActions({ m, account }: { m: LiveRoomMachine; account: Connected['
     act('Seeker verified', async () => {
       const room = await current();
       if (!room || !proof) return null;
-      const sent = await duel.send(rpc, signer, [await tok.proveSeekerRoomIx(room, proof)]);
+      const sent = await sendBudgeted(rpc, signer, [await tok.proveSeekerRoomIx(room, proof)], ROOM_CU.prove);
       await read().catch(() => undefined);
       return sent.signature;
     });
@@ -210,15 +236,26 @@ function StakeActions({ m, account }: { m: LiveRoomMachine; account: Connected['
     );
   const pct = (bps: number) => `${(bps / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })}%`;
 
+  const ready = chain?.kind === 'room' && chain.state === 'ready' && m.status === 'lobby';
+  const [quiet, setQuiet] = useState(false);
+  useEffect(() => {
+    if (!ready) return;
+    const id = window.setTimeout(() => setQuiet(true), QUIET_MS);
+    return () => {
+      window.clearTimeout(id);
+      setQuiet(false);
+    };
+  }, [ready]);
+
   /* ---------- Before an escrow exists: the host picks an asset and a stake, as a duel or a hall ---------- */
   if (!stake) {
     if (!m.host || m.status !== 'lobby') return null;
-    const hall = mode === 'hall';
+    const hall = HALLS_ENABLED && mode === 'hall';
     const fee = config ? feeLine(choice, false) : 'reading the fee…';
     return (
       <div className="stake">
         <p className="stake__title">Play for {choice.symbol} on {CLUSTER}</p>
-        <Segmented options={MODES} value={mode} onChange={setMode} render={(v) => (v === 'duel' ? 'Duel (1v1)' : 'Hall')} disabled={busy !== null} />
+        {HALLS_ENABLED && <Segmented options={MODES} value={mode} onChange={setMode} render={(v) => (v === 'duel' ? 'Duel (1v1)' : 'Hall')} disabled={busy !== null} />}
         {choices.length > 1 && (
           <div className="stake__row">
             <span>Token</span>
@@ -265,9 +302,10 @@ function StakeActions({ m, account }: { m: LiveRoomMachine; account: Connected['
   const amount = fmt(BigInt(stake.lamports));
   const state = chain?.kind === 'room' ? chain.state : 'reading';
   const iAmSeated = m.myWallet !== null;
-  const deadline = chain?.kind === 'room' && chain.joinedSlot > 0n ? chain.joinedSlot + duel.TIMEOUT_SLOTS : null;
-  const slotsLeft = deadline !== null && slot !== null ? deadline - slot : null;
-  const minutesLeft = minutesUntil(slotsLeft);
+  const minutesLeft = step?.kind === 'wait' && step.until !== undefined && slot !== null ? minutesUntil(step.until - slot) : null;
+  const copy = step ? stepCopy(step, minutesLeft) : null;
+  /** Both deposits are in and the round is not moving: a guest whose host is quiet, or a host whose guest never sent its half. */
+  const stuck = state === 'ready' && !onChain?.settled && iAmSeated && m.status !== 'finished' && (m.status === 'error' || m.hostLeft || (m.status === 'lobby' && quiet));
   const feeNow = onChain ? `${feeLine({ symbol: staked?.symbol ?? 'SOL', feeBps: onChain.feeBps, seekerFeeBps: onChain.feeBps }, onChain.seeker)}` : 'reading the fee…';
   const myCredit = onChain?.settled ? (onChain.host === wallet ? onChain.credits[0] : onChain.guest === wallet ? onChain.credits[1] : 0n) : 0n;
   const othersCredit = onChain?.settled ? onChain.credits[0] + onChain.credits[1] + onChain.treasuryCredit - myCredit : 0n;
@@ -283,14 +321,14 @@ function StakeActions({ m, account }: { m: LiveRoomMachine; account: Connected['
             Waiting for your friend's deposit. Share the code; they will see this stake in their lobby. {feeNow}.
           </p>
           <VerifySeeker proved={onChain?.seeker ?? false} available={!!proof} busy={busy !== null} onProve={proveSeeker} />
-          <GreenButton tone="red" disabled={busy !== null} onClick={cancel}>
+          <GreenButton tone="red" disabled={busy !== null} onClick={() => doStep('Escrow cancelled')}>
             {busy ?? 'Cancel and take my stake back'}
           </GreenButton>
         </>
       )}
       {m.status === 'lobby' && m.host && state === 'ready' && (
         <p className="small-note">
-          Both deposits are in. Start when you are ready; the round plays on both screens and settles on chain. {feeNow}.
+          {m.roundEntropy ? 'Both deposits are in. Start when you are ready; the round plays on both screens and settles on chain.' : "Both deposits are in. Waiting for your friend's half of the draw."} {feeNow}.
         </p>
       )}
       {m.status === 'lobby' && !m.host && !iAmSeated && (
@@ -308,13 +346,13 @@ function StakeActions({ m, account }: { m: LiveRoomMachine; account: Connected['
       {m.status === 'finished' && (
         <>
           <p className="small-note">
-            {m.iWon ? 'Your card finished first: the pot is yours.' : 'Your friend finished first: the pot is theirs.'} Settling reveals the seed to the program, which replays
+            {m.iWon ? 'Your card finished first: the pot is yours.' : 'Your friend finished first: the pot is theirs.'} Settling gives both seeds to the program, which replays
             the round and pays. Either player can do it.
           </p>
           {m.settleTx ? (
             <p className="small-note">Settled ✓ {link(m.settleTx)}</p>
           ) : (
-            <GreenButton tone="gold" disabled={busy !== null || state === 'closed' || onChain?.settled} onClick={settle}>
+            <GreenButton tone="gold" disabled={busy !== null || state === 'closed' || onChain?.settled} onClick={() => doStep('Settled on chain')}>
               {busy ?? (state === 'closed' || onChain?.settled ? 'Settled by the other player' : 'Settle on chain')}
             </GreenButton>
           )}
@@ -326,7 +364,7 @@ function StakeActions({ m, account }: { m: LiveRoomMachine; account: Connected['
           {myCredit > 0n ? (
             <>
               <p className="small-note">Your share of {fmt(myCredit)} is waiting on the escrow: your token account could not be paid at settlement. Claim it to any account of yours for this token.</p>
-              <GreenButton tone="gold" disabled={busy !== null} onClick={claimCredit}>
+              <GreenButton tone="gold" disabled={busy !== null} onClick={() => doStep('Share claimed')}>
                 {busy ?? `Claim your share · ${fmt(myCredit)}`}
               </GreenButton>
             </>
@@ -336,15 +374,16 @@ function StakeActions({ m, account }: { m: LiveRoomMachine; account: Connected['
         </>
       )}
 
-      {(m.status === 'error' || m.hostLeft) && !m.host && iAmSeated && state === 'ready' && !onChain?.settled && (
+      {stuck && copy && (
         <>
           <p className="small-note">
-            The host went quiet with both deposits in the escrow. After about 20 minutes without a reveal, the pot is yours to claim
-            {minutesLeft !== null ? ` (about ${minutesLeft} min left)` : ''}.
+            {m.host ? "Your friend's app has not sent its half of the draw yet." : 'Both deposits are in, but the round has not started.'} {copy.note} You can also do this later from the Wallet window.
           </p>
-          <GreenButton tone="gold" disabled={busy !== null || (slotsLeft !== null && slotsLeft > 0n)} onClick={claimTimeout}>
-            {busy ?? 'Claim the pot'}
-          </GreenButton>
+          {copy.button && (
+            <GreenButton tone="gold" disabled={busy !== null} onClick={() => doStep(copy.done)}>
+              {busy ?? copy.button}
+            </GreenButton>
+          )}
         </>
       )}
       {m.settleTx && m.status !== 'finished' && <p className="small-note">Done ✓ {link(m.settleTx)}</p>}
