@@ -1,3 +1,4 @@
+import { lookupRegion } from '../../lib/geo.ts';
 import { useGame } from '../../state/store.ts';
 import { toast } from '../../ui/toast.ts';
 
@@ -10,6 +11,10 @@ import { toast } from '../../ui/toast.ts';
 export function stakeAllowed(): boolean {
   const s = useGame.getState();
   const answer = s.requestStake();
-  if (answer === 'blocked') toast(s.stakeBlockedReason() ?? '', 'warn');
+  if (answer === 'blocked') {
+    toast(s.stakeBlockedReason() ?? '', 'warn');
+    // The country was never answered: ask again, so that the next tap can go through.
+    if (!s.region?.country) void lookupRegion().then((region) => useGame.getState().setRegion(region));
+  }
   return answer === 'done';
 }

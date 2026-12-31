@@ -482,13 +482,12 @@ async function connectLocal(code, cbs) {
 }
 
 async function connectTrystero(code, cbs) {
-  const { joinRoom } = await import('https://cdn.jsdelivr.net/npm/trystero@0.21.6/dist/trystero-nostr.min.js');
+  const { joinRoom, selfId } = await import('/assets/play-net.js');
   const room = joinRoom({ appId: 'beachbingo-season3' }, code);
-  const [send, onMsg] = room.makeAction('m');
-  room.onPeerJoin(id => cbs.onPeer(id));
-  room.onPeerLeave(id => cbs.onGone(id));
-  onMsg((msg, id) => cbs.onMsg(id, msg));
-  return { selfId: (await import('https://cdn.jsdelivr.net/npm/trystero@0.21.6/dist/trystero-nostr.min.js')).selfId, send, leave: () => room.leave() };
+  const action = room.makeAction('m', { onMessage: (msg, { peerId }) => cbs.onMsg(peerId, msg) });
+  room.onPeerJoin = id => cbs.onPeer(id);
+  room.onPeerLeave = id => cbs.onGone(id);
+  return { selfId, send: msg => { void action.send(msg).catch(() => {}); }, leave: () => room.leave() };
 }
 
 const NET = new URLSearchParams(location.search).get('net') === 'local' ? 'local' : 'p2p';
@@ -593,7 +592,8 @@ function renderLobby() {
   const mk = (id, isMe) => {
     const d = document.createElement('span');
     d.className = 'pchip' + (isMe ? ' me' : '') + ((isMe ? S.isHost : false) ? ' host-chip' : '');
-    d.innerHTML = '<span class="pd"></span>' + nameOf(id);
+    d.innerHTML = '<span class="pd"></span>';
+    d.append(nameOf(id));
     return d;
   };
   box.appendChild(mk(S.me.id, true));
@@ -812,8 +812,10 @@ function renderRail() {
     const d = document.createElement('div');
     d.className = 'opp' + (isMe ? ' me' : '') + (claimed || isWinner ? ' won' : '') + (p?.gone ? ' gone' : '');
     const nm = nameOf(id);
-    d.innerHTML = '<div class="dot">' + nm[0].toUpperCase() + '</div><div class="nm">' + nm + '</div>' +
+    d.innerHTML = '<div class="dot"></div><div class="nm"></div>' +
       '<div class="st">' + (isWinner ? 'WINNER' : claimed ? 'BINGO' : p?.gone ? 'left' : need + ' to go') + '</div>';
+    d.querySelector('.dot').textContent = nm[0].toUpperCase();
+    d.querySelector('.nm').textContent = nm;
     body.appendChild(d);
   };
   row(S.me.id, true);

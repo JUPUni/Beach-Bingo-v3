@@ -98,12 +98,13 @@ fun WebShellScreen() {
                 settings.loadWithOverviewMode = false
                 settings.useWideViewPort = false
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                settings.builtInZoomControls = true
-                settings.displayZoomControls = false
-                settings.setSupportZoom(true)
-                settings.javaScriptCanOpenWindowsAutomatically = true
+                // The game lays itself out for the screen: a pinch or a double tap must not zoom a bingo card.
+                settings.setSupportZoom(false)
+                // Links that open a new window still do, from a tap; a page cannot open one by itself.
+                settings.javaScriptCanOpenWindowsAutomatically = false
                 settings.setSupportMultipleWindows(true)
-                settings.offscreenPreRaster = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
 
                 val originalUa = settings.userAgentString
                 settings.userAgentString =
@@ -117,7 +118,8 @@ fun WebShellScreen() {
                     Log.i(TAG, "UA verify:   ${settings.userAgentString}")
                 }
 
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                // The game sets no third-party cookies and needs none.
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
 
                 webChromeClient =
                     WebShellChromeClient(
@@ -233,7 +235,9 @@ private fun WebViewLayer(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-                view.isEnabled = !hasError
+                // No pull to refresh: a downward swipe during a round would reload the page and drop the
+                // player out of a live room. The error screen has its own Retry.
+                view.isEnabled = false
                 view.isRefreshing = isRefreshing
             },
         )

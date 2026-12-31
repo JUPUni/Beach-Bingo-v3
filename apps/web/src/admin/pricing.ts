@@ -16,7 +16,7 @@ export const STABLE_MINTS: ReadonlySet<string> = new Set([
   'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
   '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo', // PYUSD
 ]);
-export const PRICE_SOURCE = 'https://lite-api.jup.ag/price/v3';
+export const PRICE_SOURCE = 'https://api.jup.ag/price/v3';
 
 /** Base units for `usd` worth of an asset at `usdPrice`, rounded to a multiple of `step` (setup.mjs `units`). */
 export function unitsFor(usd: number, usdPrice: number, decimals: number, step: number): bigint {

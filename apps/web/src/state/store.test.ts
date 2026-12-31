@@ -351,6 +351,7 @@ describe('the stake gate', () => {
   beforeEach(reset);
 
   it('asks for the age declaration before a first stake, without touching the table or opening the shop', () => {
+    useGame.getState().setRegion({ country: 'KN', region: null });
     expect(useGame.getState().requestStake()).toBe('gate');
     expect(useGame.getState().popup).toBe('age');
     expect(useGame.getState().pendingCoins).toBeNull();
@@ -368,7 +369,14 @@ describe('the stake gate', () => {
     expect(useGame.getState().requestStake()).toBe('blocked');
     expect(useGame.getState().stakeBlockedReason()).toBe(WASHINGTON_MESSAGE);
     expect(useGame.getState().popup).toBeNull();
-    useGame.getState().setRegion({ country: 'US', region: 'CA' });
+    // Real money: the markets docs/PRODUCTION.md blocks, and an unknown country, are refused too.
+    for (const country of ['US', 'GB', 'FR', 'IR', null]) {
+      useGame.getState().setRegion({ country, region: null });
+      expect(useGame.getState().requestStake(), String(country)).toBe('blocked');
+    }
+    useGame.setState({ region: null });
+    expect(useGame.getState().requestStake()).toBe('blocked');
+    useGame.getState().setRegion({ country: 'KN', region: null });
     expect(useGame.getState().requestStake()).toBe('done');
     useGame.setState({ limits: { ...useGame.getState().limits, coolOffUntil: Date.now() + 60_000 } });
     expect(useGame.getState().requestStake()).toBe('blocked');

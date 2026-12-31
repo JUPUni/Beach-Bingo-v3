@@ -7,8 +7,13 @@
 //   GET /api/download?code=xxx        → { ok: true } or 403 { ok: false }   (validation check)
 //   GET /api/download?code=xxx&dl=1   → 302 redirect to APK                 (trigger download)
 
+import { createHash, timingSafeEqual } from 'node:crypto';
+
+const digest = (text) => createHash('sha256').update(text).digest();
+
 export default function handler(req, res) {
-  const code       = (req.query.code || '').trim().toLowerCase();
+  const raw        = Array.isArray(req.query.code) ? req.query.code[0] : req.query.code;
+  const code       = String(raw || '').slice(0, 200).trim().toLowerCase();
   const doDownload = req.query.dl   === '1';
 
   const VALID_CODE = (process.env.DOWNLOAD_CODE   || '').trim().toLowerCase();
@@ -18,7 +23,8 @@ export default function handler(req, res) {
     return res.status(500).json({ ok: false, error: 'Server not configured' });
   }
 
-  const valid = code && code === VALID_CODE;
+  // Compared in constant time, so the answer's timing says nothing about how close a guess was.
+  const valid = code !== '' && timingSafeEqual(digest(code), digest(VALID_CODE));
 
   if (!valid) {
     return res.status(403).json({ ok: false });

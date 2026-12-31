@@ -1,7 +1,7 @@
 {
   "program": "6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH",
   "pricedAt": "2026-10-05",
-  "priceSource": "https://lite-api.jup.ag/price/v3",
+  "priceSource": "https://api.jup.ag/price/v3",
   "packs": { "coins": [5000, 15000, 40000, 100000], "usd": [4.99, 13.99, 34.99, 79.99] },
   "fees": { "feeBps": 500, "seekerDiscountBps": 500, "solSeekerFeeBps": 400 },
   "sgtGroup": "GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te",

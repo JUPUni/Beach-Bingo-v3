@@ -8,7 +8,7 @@ const registry = JSON.parse(readFileSync(new URL('../../scripts/mainnet/registry
 describe('admin pricing', () => {
   it('lists the same four pack prices as the operator registry', () => {
     expect([...PACK_USD]).toEqual(registry.packs.usd);
-    expect(registry.priceSource).toBe('https://lite-api.jup.ag/price/v3');
+    expect(registry.priceSource).toBe('https://api.jup.ag/price/v3');
   });
 
   it('treats exactly the registry stablecoins as one dollar', () => {

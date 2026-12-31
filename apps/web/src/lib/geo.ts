@@ -9,6 +9,26 @@ import type { Region } from '../state/store.ts';
  */
 export const UNKNOWN_REGION: Region = { country: null, region: null };
 
+/**
+ * Where a real-money stake is refused outright, whatever licence the operator holds: the markets
+ * docs/PRODUCTION.md section 3 says to block, and the comprehensively sanctioned countries. ISO
+ * 3166-1 codes, as Vercel's header gives them. The coin tables keep their own, narrower rule.
+ */
+export const STAKE_BLOCKED_COUNTRIES: ReadonlySet<string> = new Set([
+  ...['US', 'PR', 'GU', 'VI', 'AS', 'MP', 'GB', 'NL', 'AU', 'FR', 'DE', 'IT', 'ES', 'CA', 'SE', 'DK'],
+  ...['CU', 'IR', 'KP', 'SY'],
+]);
+
+/**
+ * Why a stake cannot be placed from `region`, or null. Unlike the coin tables this fails closed: with
+ * real money, not knowing where a player is means no. `strict` is off on devnet, where nothing is real.
+ */
+export function stakeRegionReason(region: Region | null, strict: boolean): string | null {
+  if (region?.country && STAKE_BLOCKED_COUNTRIES.has(region.country)) return 'Staked rooms are not available where you are. Free play with shells is open.';
+  if (strict && !region?.country) return 'Staked rooms need to know which country you are in, and that check did not answer. Try again in a moment.';
+  return null;
+}
+
 let pending: Promise<Region> | null = null;
 
 const field = (x: unknown): string | null => (typeof x === 'string' && /^[A-Z0-9-]{1,8}$/i.test(x) ? x.toUpperCase() : null);
@@ -25,6 +45,10 @@ export function lookupRegion(fetcher: typeof fetch = fetch): Promise<Region> {
         return UNKNOWN_REGION;
       }
     })();
+    // A failed check is not the session's answer: the next one that needs it asks again.
+    void pending.then((r) => {
+      if (!r.country) pending = null;
+    });
   }
   return pending;
 }

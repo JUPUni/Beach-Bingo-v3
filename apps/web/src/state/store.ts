@@ -10,6 +10,11 @@ import {
   type RoomPresetId,
 } from '@beach-bingo/engine';
 
+import { stakeRegionReason } from '../lib/geo.ts';
+
+/** On devnet nothing staked is real, so an unanswered region check does not stop a test there. */
+const STAKES_ARE_REAL = import.meta.env?.VITE_SOLANA_CLUSTER !== 'devnet';
+
 export type Screen =
   | { name: 'splash' }
   | { name: 'home' }
@@ -276,7 +281,7 @@ export interface GameState {
    * through the age popup first ('gate'), or not at all in a blocked region ('blocked').
    */
   requestCoins(intent: 'shop' | 'table'): 'done' | 'gate' | 'blocked';
-  /** Why a real-money stake cannot be placed here: the coin tables' region block, or a cool-off. Null when it can. */
+  /** Why a real-money stake cannot be placed here: the region (lib/geo.ts; unknown means no), or a cool-off. Null when it can. */
   stakeBlockedReason(): string | null;
   /**
    * Before a real-money stake (opening an escrow, taking a seat): the same 18+ declaration and
@@ -661,7 +666,7 @@ export const useGame = create<GameState>()(
       },
       stakeBlockedReason: () => {
         const s = get();
-        const region = s.coinsBlockedReason();
+        const region = s.coinsBlockedReason() ?? stakeRegionReason(s.region, STAKES_ARE_REAL);
         if (region) return region;
         return s.limits.coolOffUntil > Date.now() ? `Cool-off active until ${new Date(s.limits.coolOffUntil).toLocaleString()}` : null;
       },
