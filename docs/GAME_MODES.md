@@ -1,5 +1,15 @@
 # Game modes
 
+## What leads at launch
+
+Every mode was played on 2026-12-31. The lists show them in this order (`MODES` in the engine's catalog):
+
+- **Lead:** Beach Adventure (40 levels, the long game), Riptide (short, tense, clear), Wave Rush (a fast
+  hall) and Sunset Hall (the hall to play with friends).
+- **Second line:** Crab Dig, Tide Pool, Shell Spin, Riptide Duel, Last Castle Standing.
+- **Last in their lists:** Beach Ball Blitz, Tiki Video Bingo (busy), Keno Cove (not bingo) and Pier Hall
+  (slow, and close to Sunset Hall). Nothing is hidden; leaving any of them out is the owner's call.
+
 ## Shells and coins
 
 Every mode plays on one of two currencies, picked with the switch in the top bar (and on the

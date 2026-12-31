@@ -136,7 +136,9 @@ if (spawnSync('pyftsubset', ['--help'], { stdio: 'ignore' }).status === 0) {
 } else {
   console.log('site: pyftsubset not found; keeping the committed fonts');
 }
-for (const [, to] of FONTS) if (!existsSync(`${PUB}assets/fonts/${to}.woff2`)) throw new Error(`missing font assets/fonts/${to}.woff2`);
+// The rooms page's two variable fonts are Google Fonts' own Latin files (licences in
+// packages/brand/fonts), served from here so that no page waits for, or calls, another host.
+for (const to of [...FONTS.map(([, name]) => name), 'big-shoulders-display', 'jetbrains-mono']) if (!existsSync(`${PUB}assets/fonts/${to}.woff2`)) throw new Error(`missing font assets/fonts/${to}.woff2`);
 
 // 5. Every icon a browser, a home screen, a crawler or a link preview reads,
 //    written once and stamped into both pages. The manifest and the Windows

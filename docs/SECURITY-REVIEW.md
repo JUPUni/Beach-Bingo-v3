@@ -54,7 +54,20 @@ and by running it: the compiled program in LiteSVM, and the whole mainnet setup 
 - **Players in a live room see each other's IP address**, as in any peer-to-peer game; the
   privacy page says so.
 - **`pnpm audit`** lists advisories (`ws`, `cross-spawn`, `terser`, `semver`) under React Native tooling
-  that the wallet adapter names as a dependency. None of it is in the built game.
+  and the Node side of `@solana/kit`, both named by the wallet adapter. None of it is in the built game:
+  a browser uses its own WebSocket.
+
+## Added with the launch polish, checked the same day
+
+- **A paid round is kept in the save (`openRound`)** and closed once: the record is cleared before it is
+  paid, so a reload, a second screen or a crash cannot pay it twice. A round is refunded only while its
+  result is unknown; after that it pays what the result says, so leaving never dodges a loss. It lives in
+  the player's browser like the balance does and carries the same limit: no cash value.
+- **The rooms page (`/play`) calls no other host for its look.** Its two fonts are served from the site, so
+  Google no longer sees a visitor's address there, and the page draws without waiting for them.
+- **No new network calls, storage keys, HTML injection or permissions** in the game's changes; the
+  content security policy is as strict as before.
+- **Android's Back** goes back inside the game and closes the app from the first screen. It opens no address.
 
 ## Compute, measured
 

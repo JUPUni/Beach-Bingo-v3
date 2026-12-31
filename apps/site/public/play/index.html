@@ -34,11 +34,12 @@
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:image" content="https://beachbingo.xyz/assets/og.png?v=2a395a7261" />
 
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet" />
+<link rel="preload" href="/assets/fonts/big-shoulders-display.woff2?v=698f996092" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/jetbrains-mono.woff2?v=83c005d49d" as="font" type="font/woff2" crossorigin>
 
 <style>
+@font-face { font-family: 'Big Shoulders Display'; font-weight: 700 900; font-display: swap; src: url(/assets/fonts/big-shoulders-display.woff2?v=698f996092) format("woff2"); }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 400 700; font-display: swap; src: url(/assets/fonts/jetbrains-mono.woff2?v=83c005d49d) format("woff2"); }
 :root {
   --abyss: #01060A; --deep: #04161E; --water: #0E3344;
   --bio: #1FE9D4; --bio-soft: #6CFFEE; --gold: #FFCD66; --coral: #FF6B5B; --violet: #9B7DFF;

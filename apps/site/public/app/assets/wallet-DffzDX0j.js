@@ -1,1 +1,0 @@
-import{Sn as e,bn as t}from"./jsx-runtime-BYIX0uoL.js";import"./index-ByvuTk5E.js";import"./waveToken-CPBKIS2a.js";var n=e(t(),1);function r(e,t){return e===t.admin?`admin`:e===t.pauser?`pauser`:null}function i(e){let[t,r]=(0,n.useState)(null);return(0,n.useEffect)(()=>{},[e]),t&&t.wallet===e?t.role:null}export{i as n,r as t};
