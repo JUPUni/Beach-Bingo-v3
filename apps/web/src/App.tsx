@@ -1,29 +1,33 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useDeferredValue, useEffect } from 'react';
 import { art } from './assets/art.ts';
+import { announceClosed } from './games/wager.ts';
 import { setMusic, sfx } from './lib/audio.ts';
+import { handleBack } from './lib/back.ts';
 import { lookupRegion } from './lib/geo.ts';
 import { joinCodeFromHash } from './rooms/live/protocol.ts';
 import { CHAIN_SHOP_ENABLED } from './solana/config.ts';
 import { useGame, type Screen } from './state/store.ts';
+import { ErrorBoundary } from './ui/ErrorBoundary.tsx';
 import { Toasts } from './ui/kit.tsx';
 import { toast } from './ui/toast.ts';
 import { Splash } from './screens/Splash.tsx';
 import { Home } from './screens/Home.tsx';
 import { PopupHost } from './popups/PopupHost.tsx';
+import { load, warm } from './screens/loaders.ts';
 
-const AdventureMap = lazy(() => import('./screens/AdventureMap.tsx'));
-const AdventureGame = lazy(() => import('./screens/AdventureGame.tsx'));
-const ModeList = lazy(() => import('./screens/ModeList.tsx'));
-const TidePool = lazy(() => import('./games/TidePool.tsx'));
-const Riptide = lazy(() => import('./games/Riptide.tsx'));
-const CrabDig = lazy(() => import('./games/CrabDig.tsx'));
-const ShellSpin = lazy(() => import('./games/ShellSpin.tsx'));
-const VideoBingo = lazy(() => import('./games/VideoBingo.tsx'));
-const Keno = lazy(() => import('./games/Keno.tsx'));
-const Blitz = lazy(() => import('./games/Blitz.tsx'));
-const RoomGame = lazy(() => import('./rooms/RoomGame.tsx'));
-const LiveRoom = lazy(() => import('./rooms/LiveRoom.tsx'));
-const Royale = lazy(() => import('./rooms/Royale.tsx'));
+const AdventureMap = lazy(load.AdventureMap);
+const AdventureGame = lazy(load.AdventureGame);
+const ModeList = lazy(load.ModeList);
+const TidePool = lazy(load.TidePool);
+const Riptide = lazy(load.Riptide);
+const CrabDig = lazy(load.CrabDig);
+const ShellSpin = lazy(load.ShellSpin);
+const VideoBingo = lazy(load.VideoBingo);
+const Keno = lazy(load.Keno);
+const Blitz = lazy(load.Blitz);
+const RoomGame = lazy(load.RoomGame);
+const LiveRoom = lazy(load.LiveRoom);
+const Royale = lazy(load.Royale);
 /** The devnet build only: binds the chain Coin Shop and the wallet badges to the connected wallet. Production never loads it. */
 const ChainBridge = CHAIN_SHOP_ENABLED ? lazy(() => import('./solana/ChainBridge.tsx')) : null;
 
@@ -74,11 +78,24 @@ function ScreenView({ screen, visit }: { screen: Screen; visit: number }) {
 }
 
 export function App() {
-  const screen = useGame((s) => s.screen);
-  const visit = useGame((s) => s.visit);
+  // Deferred: a screen that still has to download keeps the one before it up, never an empty beach.
+  const screen = useDeferredValue(useGame((s) => s.screen));
+  const visit = useDeferredValue(useGame((s) => s.visit));
   const music = useGame((s) => s.settings.music);
   const reduceMotion = useGame((s) => s.settings.reduceMotion);
   const reminder = useGame((s) => s.limits.reminderMinutes);
+
+  // A round the last visit never finished (a reload, a closed tab) is paid now.
+  useEffect(() => announceClosed(useGame.getState().closeRound()), []);
+
+  useEffect(() => handleBack(), []);
+
+  // The first screen is up: fetch the others before they are tapped.
+  useEffect(() => {
+    if (document.readyState === 'complete') return warm();
+    window.addEventListener('load', warm, { once: true });
+    return () => window.removeEventListener('load', warm);
+  }, []);
 
   // Browsers only allow audio after a gesture: start music on the first tap.
   useEffect(() => {
@@ -146,12 +163,21 @@ export function App() {
   return (
     <div className={`app ${reduceMotion ? 'reduce-motion' : ''}`}>
       <div className="app__backdrop" style={{ backgroundImage: `url(${backdrop})` }} />
-      <Suspense fallback={<div className="stage" style={{ backgroundImage: `url(${backdrop})` }} />}>
-        <ScreenView screen={screen} visit={visit} />
+      <ErrorBoundary key={visit}>
+        <Suspense fallback={<div className="stage" style={{ backgroundImage: `url(${backdrop})` }} />}>
+          <ScreenView screen={screen} visit={visit} />
+        </Suspense>
+      </ErrorBoundary>
+      {/* Windows load on their own: opening one for the first time leaves the screen under it alone. */}
+      <Suspense fallback={null}>
         <PopupHost />
-        <Toasts />
-        {ChainBridge && <ChainBridge />}
       </Suspense>
+      <Toasts />
+      {ChainBridge && (
+        <Suspense fallback={null}>
+          <ChainBridge />
+        </Suspense>
+      )}
       <div className="rotate-hint">
         <span className="rotate-hint__icon" aria-hidden="true">
           📱

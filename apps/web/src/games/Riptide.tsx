@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { applyMultiplier, riptide, type RiptideLevel, type RiptideRound } from '@beach-bingo/engine';
 import { callBall, sfx } from '../lib/audio.ts';
 import { newRound } from '../lib/fair.ts';
-import { useModel } from '../lib/hooks.ts';
+import { useModel, usePageVisible } from '../lib/hooks.ts';
 import { useGame } from '../state/store.ts';
 import { BingoGrid } from '../ui/BingoGrid.tsx';
 import { Ball, GreenButton, StakePicker } from '../ui/kit.tsx';
@@ -17,7 +17,7 @@ const AUTO = [0, 3, 5, 8, 12] as const;
 const DRAW_MS = 1100;
 
 export default function Riptide() {
-  const { stake, setStake, placeBet, settle, covers } = useWager('riptide', 50);
+  const { stake, setStake, placeBet, settle, covers, owe } = useWager('riptide', 50);
   const commitment = useGame((s) => s.fairness.commitment);
   const [level, setLevel] = useState<RiptideLevel>('choppy');
   const [auto, setAuto] = useState<number>(0);
@@ -27,6 +27,7 @@ export default function Riptide() {
   const { model: round, commit: render, replace } = useModel<RiptideRound | null>(() => null);
   const logRef = useRef<((s: string) => void) | null>(null);
   const running = round?.status === 'running';
+  const visible = usePageVisible();
   const config = riptide.RIPTIDE_LEVELS[level];
 
   const finish = useCallback(
@@ -38,9 +39,9 @@ export default function Riptide() {
     [settle],
   );
 
-  // The tide draws automatically; the player only decides when to bank.
+  // The tide draws automatically; the player only decides when to bank. It waits while they are away.
   useEffect(() => {
-    if (!running) return;
+    if (!running || !visible) return;
     const id = window.setInterval(() => {
       const r = round;
       if (!r || r.status !== 'running') return;
@@ -51,6 +52,7 @@ export default function Riptide() {
         finish(r);
       } else if (ev.isHit) {
         sfx.daub();
+        if (r.status === 'running') owe(applyMultiplier(r.stake, riptide.cashoutMultiplier(r.hits, r.config)));
         callBall(ev.ball);
         if (ev.newLines) sfx.coin();
         if (r.status !== 'running') {
@@ -63,7 +65,7 @@ export default function Riptide() {
       render();
     }, DRAW_MS);
     return () => window.clearInterval(id);
-  }, [running, round, finish, render]);
+  }, [running, visible, round, finish, render, owe]);
 
   const start = () => {
     if (running || !placeBet(stake)) return;

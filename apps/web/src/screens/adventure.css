@@ -70,6 +70,7 @@
 }
 
 .level-tile.is-current .level-tile__face {
+  filter: drop-shadow(0 0 0.8rem rgb(255 226 122 / 0.85));
   animation: pulse-glow 1.2s ease-in-out infinite;
 }
 
@@ -106,6 +107,7 @@
 }
 
 .level-goal {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 1.2rem;

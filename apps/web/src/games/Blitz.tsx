@@ -10,7 +10,7 @@ import { CasinoShell, FairChip, WinBanner } from './common.tsx';
 import { COIN_STAKES, sleep, useWager } from './wager.ts';
 
 export default function Blitz() {
-  const { stake, setStake, placeBet, settle, covers } = useWager('blitz', 25);
+  const { stake, setStake, placeBet, settle, covers, owe, alive } = useWager('blitz', 25);
   const commitment = useGame((s) => s.fairness.commitment);
   const [target, setTarget] = useState(22);
   const [result, setResult] = useState<BlitzResult | null>(null);
@@ -28,11 +28,13 @@ export default function Blitz() {
     const round = newRound('blitz');
     setNonce(round.seed.nonce);
     const res = blitz.playBlitz(target, stake, round.rng('card'), round.rng('draw'));
+    owe(res.payout);
     setResult(res);
     for (let i = 1; i <= res.completedAt; i++) {
       setShown(i);
       sfx.ball();
       await sleep(i === target ? 350 : 110);
+      if (!alive()) return;
     }
     settle(res.payout);
     round.log(`full house on ball ${res.completedAt} vs target ${target} → ${res.payout}`);

@@ -445,3 +445,18 @@ export function roomAudit(state: RoomState) {
 export function sunsetJackpotCalls(daysSinceWin: number, base = 40, cap = 70): number {
   return Math.min(cap, base + Math.max(0, Math.floor(daysSinceWin)));
 }
+
+/**
+ * What each player takes from an auto-daub round that has been dealt but not drawn, without
+ * touching it: the drum is fixed when drawing starts, so the result is too.
+ */
+export function previewRoom(state: RoomState, drawRng?: Rng): RoomSettlement {
+  if (!state.config.autoDaub) throw new Error('a claimed round has no result until it is played');
+  const copy = structuredClone(state);
+  if (copy.phase === 'selling') {
+    if (!drawRng) throw new Error('a room that has not started needs its draw');
+    startDrawing(copy, drawRng);
+  }
+  while (copy.phase === 'drawing') drawNext(copy);
+  return settleRoom(copy);
+}

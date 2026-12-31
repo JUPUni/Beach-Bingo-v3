@@ -189,8 +189,10 @@ fun WebShellScreen() {
         }
     }
 
-    BackHandler(enabled = webView.canGoBack()) {
-        webView.goBack()
+    // Always ours: the game adds its history entries from script, which Compose never hears about, so a
+    // handler enabled by canGoBack() at the last recomposition would let Back close the app mid-round.
+    BackHandler {
+        if (webView.canGoBack()) webView.goBack() else (context as? ComponentActivity)?.finish()
     }
 
     WebViewLayer(

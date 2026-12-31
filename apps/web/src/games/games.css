@@ -427,11 +427,9 @@
 @keyframes reel-spin {
   from {
     transform: translateY(-60%);
-    filter: blur(1px);
   }
   to {
     transform: translateY(60%);
-    filter: blur(1px);
   }
 }
 

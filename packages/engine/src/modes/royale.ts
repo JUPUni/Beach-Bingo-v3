@@ -120,3 +120,10 @@ export function royalePayouts(state: RoyaleState): Record<string, number> {
   }
   return out;
 }
+
+/** The payouts a running royale will end with, without playing it: every wave is fixed by the seed. */
+export function previewRoyale(state: RoyaleState): Record<string, number> {
+  const copy = structuredClone(state);
+  while (!copy.finished) playWave(copy);
+  return royalePayouts(copy);
+}

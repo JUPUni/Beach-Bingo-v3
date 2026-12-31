@@ -3,7 +3,8 @@ import { popcount, royale, type RoyaleState, type WaveResult } from '@beach-bing
 import { art } from '../assets/art.ts';
 import { say, sfx } from '../lib/audio.ts';
 import { newRound, type FairRound } from '../lib/fair.ts';
-import { useModel } from '../lib/hooks.ts';
+import { useModel, usePageVisible } from '../lib/hooks.ts';
+import { announceClosed, roundId } from '../games/wager.ts';
 import { playerName, TABLE_NAME, useGame, type Table } from '../state/store.ts';
 import { BingoGrid } from '../ui/BingoGrid.tsx';
 import { Ball, Confetti, GreenButton, RewardPill } from '../ui/kit.tsx';
@@ -33,6 +34,16 @@ export default function Royale() {
   const [revealed, setRevealed] = useState(0);
   const { model: state, commit: render, replace } = useModel<RoyaleState | null>(() => null);
   const fairRef = useRef<FairRound | null>(null);
+  const visible = usePageVisible();
+  const held = useRef('');
+
+  useEffect(
+    () => () => {
+      if (held.current) announceClosed(useGame.getState().closeRound(held.current));
+      held.current = '';
+    },
+    [],
+  );
 
   useEffect(() => playedMode('lastCastle'), [playedMode]);
 
@@ -45,7 +56,11 @@ export default function Royale() {
     const fair = newRound('lastCastle');
     fairRef.current = fair;
     const entrants = [{ id: 'me', name }, ...botRoster(size - 1)];
-    replace(royale.createRoyale(entrants, BUY_IN, fair.rng('cards'), fair.rng('draw')));
+    const next = royale.createRoyale(entrants, BUY_IN, fair.rng('cards'), fair.rng('draw'));
+    held.current = roundId();
+    // Every wave is fixed by the seed: leave early and your castle plays on without you.
+    useGame.getState().holdRound({ id: held.current, mode: 'lastCastle', table: s.table, owed: royale.previewRoyale(next).me ?? 0, refund: false });
+    replace(next);
     setWave(null);
     setRevealed(0);
     say('The tide is coming in!');
@@ -53,7 +68,7 @@ export default function Royale() {
 
   // One wave every few seconds, revealing its five balls one by one.
   useEffect(() => {
-    if (!state || state.finished) return;
+    if (!state || state.finished || !visible) return;
     const id = window.setTimeout(() => {
       const result = royale.playWave(state);
       setWave(result);
@@ -69,6 +84,7 @@ export default function Royale() {
         sfx.win();
       }
       if (state.finished) {
+        held.current = '';
         const payouts = royale.royalePayouts(state);
         recordWin(payouts.me ?? 0, { table: gameTable });
         fairRef.current?.log(`place ${me.place} → ${payouts.me ?? 0}`);
@@ -76,7 +92,7 @@ export default function Royale() {
       render();
     }, wave ? WAVE_MS : 1500);
     return () => window.clearTimeout(id);
-  }, [state, wave, recordWin, render, gameTable]);
+  }, [state, wave, visible, recordWin, render, gameTable]);
 
   useEffect(() => {
     if (!wave || revealed >= wave.balls.length) return;

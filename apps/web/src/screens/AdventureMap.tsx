@@ -162,7 +162,7 @@ function LevelStartPopup({ level, onClose }: { level: LevelDef; onClose(): void 
               >
                 <span className="boost__icon">{id === 'seagull' ? '🕊️' : '☀️'}</span>
                 <span className="boost__count">{boosters[id] > 0 ? boosters[id] : `${formatCoins(adventure.BOOSTERS[id].price)}🪙`}</span>
-                <small>{id === 'seagull' ? 'Auto-daub' : '2× coins'}</small>
+                <small>{id === 'seagull' ? 'Auto-daub' : '2× shells'}</small>
               </button>
             );
           })}

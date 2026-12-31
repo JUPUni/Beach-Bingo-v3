@@ -383,3 +383,43 @@ describe('the stake gate', () => {
     expect(useGame.getState().stakeBlockedReason()).toMatch(/^Cool-off active until /);
   });
 });
+
+describe('a round the page dropped', () => {
+  beforeEach(() => {
+    reset();
+    useGame.setState({ openRound: null });
+  });
+
+  it('pays what it owed once, and only once', () => {
+    const s = useGame.getState();
+    expect(s.charge(100, { wager: true })).toBe(true);
+    s.holdRound({ id: 'a', mode: 'riptide', table: 'shells', owed: 260, refund: false });
+    expect(s.closeRound('someone-else')).toBeNull();
+    expect(s.closeRound('a')).toMatchObject({ owed: 260 });
+    expect(useGame.getState().shells).toBe(STARTING_SHELLS - 100 + 260);
+    expect(s.closeRound()).toBeNull();
+    expect(useGame.getState().shells).toBe(STARTING_SHELLS - 100 + 260);
+    expect(useGame.getState().today.won.shells).toBe(260);
+  });
+
+  it('gives an unplayed stake back as a stake, tickets included, and not as a prize', () => {
+    useGame.setState({ coins: 500, freeGames: 0 });
+    const s = useGame.getState();
+    expect(s.charge(200, { wager: true, table: 'coins' })).toBe(true);
+    s.holdRound({ id: 'b', mode: 'sunsetHall', table: 'coins', owed: 200, refund: true, tickets: 1 });
+    s.closeRound();
+    const after = useGame.getState();
+    expect(after.coins).toBe(500);
+    expect(after.freeGames).toBe(1);
+    expect(after.today.wagered.coins).toBe(0);
+    expect(after.today.won.coins).toBe(0);
+  });
+
+  it('is forgotten when the round pays out in the ordinary way', () => {
+    const s = useGame.getState();
+    s.holdRound({ id: 'c', mode: 'keno', table: 'shells', owed: 50, refund: false });
+    s.recordWin(50, { table: 'shells' });
+    expect(useGame.getState().openRound).toBeNull();
+    expect(useGame.getState().shells).toBe(STARTING_SHELLS + 50);
+  });
+});

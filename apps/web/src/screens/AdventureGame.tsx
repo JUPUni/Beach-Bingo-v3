@@ -3,7 +3,7 @@ import { adventure, PATTERNS_75 } from '@beach-bingo/engine';
 import { art } from '../assets/art.ts';
 import { callBall as speakBall, say, sfx } from '../lib/audio.ts';
 import { newRound } from '../lib/fair.ts';
-import { clock, useInterval, useModel, useTimeouts } from '../lib/hooks.ts';
+import { clock, useInterval, useModel, usePageVisible, useTimeouts } from '../lib/hooks.ts';
 import { unlockedLevel, useGame } from '../state/store.ts';
 import { BingoGrid } from '../ui/BingoGrid.tsx';
 import { Ball, Confetti, GreenButton, RewardPill, RoundButton, Stars, Counter } from '../ui/kit.tsx';
@@ -28,6 +28,7 @@ export default function AdventureGame({ levelId, seagull, sun }: { levelId: numb
   const track = useGame((s) => s.track);
   const playedMode = useGame((s) => s.playedMode);
   const later = useTimeouts();
+  const visible = usePageVisible();
   const { model: run, commit: render } = useModel(() =>
     adventure.startLevel(level, newRound('adventure').rng('level'), { autoDaub: seagull, doubleCoins: sun }),
   );
@@ -63,13 +64,6 @@ export default function AdventureGame({ levelId, seagull, sun }: { levelId: numb
     const ball = adventure.callBall(run);
     if (ball === null) {
       setPhase('grace');
-      later(() => {
-        if (run.status === 'playing') {
-          adventure.outOfBalls(run);
-          sfx.lose();
-          setPhase('lost');
-        }
-      }, GRACE_MS);
       return;
     }
     calledAt.current.set(ball, performance.now());
@@ -81,7 +75,7 @@ export default function AdventureGame({ levelId, seagull, sun }: { levelId: numb
 
   // 3-2-1 countdown, then the first ball.
   useEffect(() => {
-    if (phase !== 'ready') return;
+    if (phase !== 'ready' || !visible) return;
     const id = window.setTimeout(() => {
       if (countdown <= 1) {
         setPhase('playing');
@@ -91,9 +85,21 @@ export default function AdventureGame({ levelId, seagull, sun }: { levelId: numb
     }, 700);
     return () => window.clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, countdown]);
+  }, [phase, countdown, visible]);
 
-  useInterval(nextBall, phase === 'playing' && run.drawnCount > 0 ? level.callMs : null);
+  // Out of balls: a few seconds to shout, then the level is lost.
+  useEffect(() => {
+    if (phase !== 'grace' || !visible) return;
+    const id = window.setTimeout(() => {
+      if (run.status !== 'playing') return;
+      adventure.outOfBalls(run);
+      sfx.lose();
+      setPhase('lost');
+    }, GRACE_MS);
+    return () => window.clearTimeout(id);
+  }, [phase, visible, run]);
+
+  useInterval(nextBall, phase === 'playing' && visible && run.drawnCount > 0 ? level.callMs : null);
 
   const onCell = (cardIndex: number, cell: number) => {
     if (phase !== 'playing' && phase !== 'grace') return;
@@ -239,7 +245,7 @@ export default function AdventureGame({ levelId, seagull, sun }: { levelId: numb
           }}
         />
         <BoosterSlot icon="🌊" label="+5 balls" active={false} count={boosters.wave} onClick={() => toast('Big Wave is offered when you run out of balls')} />
-        <BoosterSlot icon="☀️" label="2× coins" active={run.doubleCoins} count={null} />
+        <BoosterSlot icon="☀️" label="2× shells" active={run.doubleCoins} count={null} />
       </footer>
 
       {phase === 'ready' && (

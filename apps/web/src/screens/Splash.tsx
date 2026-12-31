@@ -18,7 +18,7 @@ export function Splash() {
     <Stage bg={art.bgSplash} top="none" bottom="none" className="splash">
       <img src={art.cloud1} alt="" className="splash__cloud splash__cloud--a" />
       <img src={art.cloud2} alt="" className="splash__cloud splash__cloud--b" />
-      <div className="splash__logo anim-pop">
+      <div className="splash__logo">
         <Logo />
       </div>
       <button

@@ -13,7 +13,7 @@ import { COIN_STAKES, useWager } from './wager.ts';
 const CRABS = [1, 3, 5, 8, 12, 20] as const;
 
 export default function CrabDig() {
-  const { stake, setStake, placeBet, settle, covers } = useWager('crabDig', 50);
+  const { stake, setStake, placeBet, settle, covers, owe } = useWager('crabDig', 50);
   const commitment = useGame((s) => s.fairness.commitment);
   const [crabs, setCrabs] = useState<number>(3);
   const [nonce, setNonce] = useState<number | null>(null);
@@ -50,6 +50,8 @@ export default function CrabDig() {
       if (res.status === 'cleared') {
         sfx.bingo();
         finish(r);
+      } else {
+        owe(applyMultiplier(r.stake, res.multiplier));
       }
     }
     render();

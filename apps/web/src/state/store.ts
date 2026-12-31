@@ -152,6 +152,24 @@ export interface WalletStatus {
   skrBalance: string | null;
 }
 
+/**
+ * A paid round that is still being played: what the player gets if the page goes away before the
+ * round pays out (a reload, a closed tab, the Back button). Saved with the game, so a stake is
+ * never lost to a dropped page: `closeRound` pays it when the screen goes or the game next opens.
+ */
+export interface OpenRound {
+  id: string;
+  mode: ModeId;
+  table: Table;
+  owed: number;
+  /** Nothing was played yet, so `owed` is the stake going back rather than a prize. */
+  refund: boolean;
+  /** Free-game tickets that paid for it, returned with a refund. */
+  tickets?: number;
+  /** The prize includes the practice jackpot, which starts again once it is paid. */
+  jackpot?: boolean;
+}
+
 /** What `/api/geo` said about this session; both null when it could not tell. */
 export interface Region {
   country: string | null;
@@ -182,6 +200,8 @@ export interface GameState {
   tasks: { day: string; progress: Record<TaskId, number>; claimed: TaskId[]; modesPlayed: ModeId[] };
   today: DayLedger;
   stats: { rounds: number; bingos: number; biggestWin: number };
+  /** The paid round being played, if any (see OpenRound). */
+  openRound: OpenRound | null;
   faucetAt: number;
   /** Practice-room progressive jackpots, one per table. */
   jackpots: Record<Table, Jackpot>;
@@ -241,6 +261,10 @@ export interface GameState {
   recordWin(amount: number, opts?: { table?: Table }): void;
   /** Give back a stake that was never played (a live round that started without these cards). */
   refund(amount: number, opts?: { table?: Table }): void;
+  /** Note (or update) what the running round owes the player should the page go away. */
+  holdRound(round: OpenRound): void;
+  /** Pay and clear the open round, if there is one (and it is `id`, when given). Returns what was paid. */
+  closeRound(id?: string): OpenRound | null;
   /** True when a free-game ticket would pay this charge (a coin-table entry at the base price). */
   freeGameCovers(amount: number, base?: number, table?: Table): boolean;
   setPendingJoin(code: string | null): void;
@@ -409,6 +433,7 @@ export const useGame = create<GameState>()(
       tasks: emptyTasks(),
       today: emptyDay(),
       stats: { rounds: 0, bingos: 0, biggestWin: 0 },
+      openRound: null,
       faucetAt: 0,
       jackpots: { shells: freshJackpot(), coins: freshJackpot() },
       fairness: freshFairness(),
@@ -495,6 +520,8 @@ export const useGame = create<GameState>()(
             [keyOf(table)]: s[keyOf(table)] + amount,
             today: { ...today, won: { ...today.won, [table]: today.won[table] + amount } },
             stats: { ...s.stats, rounds: s.stats.rounds + 1, biggestWin: Math.max(s.stats.biggestWin, amount) },
+            // The round just paid: nothing is owed for it any more.
+            openRound: null,
           };
         }),
 
@@ -508,6 +535,22 @@ export const useGame = create<GameState>()(
             today: { ...today, wagered: { ...today.wagered, [table]: Math.max(0, today.wagered[table] - amount) } },
           };
         }),
+
+      holdRound: (openRound) => set({ openRound }),
+      closeRound: (id) => {
+        const round = get().openRound;
+        if (!round || (id !== undefined && round.id !== id)) return null;
+        // Cleared first: whatever follows, one round is never paid twice.
+        set({ openRound: null });
+        if (round.refund) {
+          get().refund(round.owed, { table: round.table });
+          if (round.tickets) set((s) => ({ freeGames: s.freeGames + round.tickets! }));
+        } else {
+          get().recordWin(round.owed, { table: round.table });
+          if (round.jackpot) get().resetJackpot(round.table);
+        }
+        return round;
+      },
 
       freeGameCovers: (amount, base, table?: Table) => {
         const s = get();
@@ -747,6 +790,7 @@ export const useGame = create<GameState>()(
         tasks: s.tasks,
         today: s.today,
         stats: s.stats,
+        openRound: s.openRound,
         faucetAt: s.faucetAt,
         jackpots: s.jackpots,
         fairness: s.fairness,

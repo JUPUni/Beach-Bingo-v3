@@ -133,6 +133,11 @@ export interface Wallet {
   spend(amount: number, currency: Currency): boolean;
   refund(amount: number, currency: Currency): void;
   win(amount: number, currency: Currency): void;
+  /**
+   * What the player gets if this page goes away right now: cards of a round that has not started go
+   * back, a dealt round pays what its cards will win. 0 clears it. Optional: the tests do without.
+   */
+  hold?(amount: number, currency: Currency, refund: boolean): void;
 }
 
 export interface MachineOptions {
@@ -393,6 +398,7 @@ export class LiveRoomMachine {
     if (blocked) return this.toast(blocked, 'warn');
     if (!this.opts.wallet.spend(config.cardPrice * count, this.currency)) return this.toast(`Not enough ${this.currency}`, 'warn');
     this.myCards += count;
+    this.opts.wallet.hold?.(this.myCards * config.cardPrice, this.currency, true);
     if (me.cards === 0) me.firstCardAt = Date.now();
     me.cards = this.myCards;
     this.broadcast(this.meMsg());
@@ -708,6 +714,7 @@ export class LiveRoomMachine {
       this.opts.wallet.refund((this.myCards - seated) * config.cardPrice, this.currency);
       if (seated === 0) this.toast('The round started without your cards — refunded. Watch this one.', 'warn');
     }
+    if (!this.stake) this.opts.wallet.hold?.(seated > 0 && config.autoDaub ? this.projectedPayout(room) : 0, this.currency, false);
     this.myCards = 0;
     for (const e of msg.roster) {
       // A hall's roster names wallets; the peer holding one is the one who announced it.
@@ -810,14 +817,25 @@ export class LiveRoomMachine {
     }
   }
 
+  /** Prize money nobody won (an unclaimed duel, rounding) goes back to the players, by cards. */
+  private unawardedShare(settlement: RoomSettlement, room: RoomState): number {
+    const cards = room.players.find((p) => p.id === this.playerId)?.cards.length ?? 0;
+    return settlement.unawarded > 0 && room.cardsSold > 0 ? Math.floor((settlement.unawarded * cards) / room.cardsSold) : 0;
+  }
+
+  /** What a dealt round of a hall that daubs itself will pay me: the drum is already fixed. */
+  private projectedPayout(room: RoomState): number {
+    const settlement = rooms.previewRoom(room);
+    return (settlement.payouts[this.playerId] ?? 0) + this.unawardedShare(settlement, room);
+  }
+
   private finish(): void {
     const room = this.room!;
     const settlement = rooms.settleRoom(room);
     this.settlement = settlement;
     const me = this.playerId ? room.players.find((p) => p.id === this.playerId) : undefined;
     const payout = settlement.payouts[this.playerId] ?? 0;
-    // Prize money nobody won (an unclaimed duel, rounding) goes back to the players, by cards.
-    const refund = me && settlement.unawarded > 0 && room.cardsSold > 0 ? Math.floor((settlement.unawarded * me.cards.length) / room.cardsSold) : 0;
+    const refund = me ? this.unawardedShare(settlement, room) : 0;
     // Staked rooms settle on chain: the coins ledger is not touched.
     this.myPayout = this.stake ? 0 : payout + refund;
     if (me && !this.stake) {
@@ -967,6 +985,7 @@ export class LiveRoomMachine {
   private refundLobbyCards(): void {
     if (this.stake) return; // a deposit is not coins; it is cancelled or settled on chain
     if (this.myCards > 0 && this.config) {
+      this.opts.wallet.hold?.(0, this.currency, true);
       this.opts.wallet.refund(this.myCards * this.config.cardPrice, this.currency);
       this.myCards = 0;
       const me = this.me;

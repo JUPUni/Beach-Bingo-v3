@@ -21,7 +21,7 @@ const SYMBOL: Record<ReelSymbol['kind'], string> = {
 };
 
 export default function ShellSpin() {
-  const { stake, setStake, placeBet, settle, covers, buyExtra } = useWager('shellSpin', 50);
+  const { stake, setStake, placeBet, settle, covers, buyExtra, owe, alive } = useWager('shellSpin', 50);
   const commitment = useGame((s) => s.fairness.commitment);
   const { model: state, commit: render, replace } = useModel<SpinState | null>(() => null);
   const fairRef = useRef<FairRound | null>(null);
@@ -39,6 +39,10 @@ export default function ShellSpin() {
     setNonce(fair.seed.nonce);
     const fresh = shellSpin.startSpin(shellSpin.SHELL_SPIN, stake, fair.rng('card'));
     replace(fresh);
+    // Leave with spins in hand and they are played out for you, wilds on their best squares.
+    const left = shellSpin.startSpin(shellSpin.SHELL_SPIN, stake, fair.rng('card'));
+    shellSpin.autoPlayBaseGame(left, fair.rng('reels'));
+    owe(shellSpin.spinWinnings(left));
     setWin(null);
     return fresh;
   };
@@ -53,11 +57,13 @@ export default function ShellSpin() {
     for (let i = 0; i < 6; i++) {
       sfx.reel();
       await sleep(60);
+      if (!alive()) return;
     }
     shellSpin.spin(s, reelRng.current!);
     if (s.lastReels.some((r) => r.kind === 'number')) sfx.daub();
     if (s.lastReels.some((r) => r.kind === 'coin')) sfx.coin();
     if (s.pendingWilds.length) sfx.win();
+    if (s.spinsLeft <= 0) owe(shellSpin.spinWinnings(s));
     setSpinning(false);
     render();
   };
@@ -68,6 +74,7 @@ export default function ShellSpin() {
     const index = s.pendingWilds.findIndex((w) => shellSpin.wildTargets(s.marked, w).includes(cell));
     if (index < 0) return;
     shellSpin.placeWild(s, index, cell);
+    if (s.spinsLeft <= 0) owe(shellSpin.spinWinnings(s));
     sfx.daub();
     render();
   };
@@ -76,6 +83,7 @@ export default function ShellSpin() {
     const s = state;
     if (!s) return;
     shellSpin.autoPlaceWilds(s);
+    if (s.spinsLeft <= 0) owe(shellSpin.spinWinnings(s));
     sfx.daub();
     render();
   };

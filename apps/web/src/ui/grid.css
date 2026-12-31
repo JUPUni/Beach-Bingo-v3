@@ -148,6 +148,7 @@
 }
 
 .cell--glow {
+  box-shadow: 0 0 0.8rem 0.25rem rgb(255 226 122 / 0.9);
   animation: glow 0.9s ease-in-out infinite alternate;
   z-index: 3;
 }
@@ -157,12 +158,7 @@
 }
 
 @keyframes glow {
-  from {
-    box-shadow: 0 0 0.2rem 0.1rem rgb(255 226 122 / 0.6);
-    transform: scale(1);
-  }
   to {
-    box-shadow: 0 0 1rem 0.35rem rgb(255 226 122 / 0.95);
     transform: scale(1.06);
   }
 }
@@ -170,12 +166,20 @@
 .cell--target {
   outline: 0.3rem dashed #7cf0ff;
   outline-offset: -0.3rem;
+}
+
+.cell--target::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle at 50% 35%, #5cc9ff 0%, #1f5fb0 70%);
   animation: target 0.8s ease-in-out infinite alternate;
 }
 
 @keyframes target {
-  to {
-    background: radial-gradient(circle at 50% 35%, #5cc9ff 0%, #1f5fb0 70%);
+  from {
+    opacity: 0;
   }
 }
 

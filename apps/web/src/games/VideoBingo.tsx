@@ -21,7 +21,7 @@ function MiniPattern({ mask }: { mask: number }) {
 }
 
 export default function VideoBingo() {
-  const { stake, setStake, placeBet, settle, covers, buyExtra } = useWager('videoBingo', 10);
+  const { stake, setStake, placeBet, settle, covers, buyExtra, owe, alive } = useWager('videoBingo', 10);
   const commitment = useGame((s) => s.fairness.commitment);
   const [cards, setCards] = useState(4);
   const [shown, setShown] = useState(0);
@@ -41,10 +41,12 @@ export default function VideoBingo() {
     setNonce(fair.seed.nonce);
     const r = videoBingo.startVideoBingo(stake, cards, fair.rng('cards'), fair.rng('drum'));
     replace(r);
+    owe(videoBingo.videoWinnings(r));
     for (let i = 1; i <= videoBingo.VIDEO_BASE_DRAW; i++) {
       setShown(i);
       if (i % 2 === 0) sfx.reel();
       await sleep(45);
+      if (!alive()) return;
     }
     setBusy(false);
     if (!videoBingo.extraBallOffer(r)) finish(r);
@@ -65,12 +67,13 @@ export default function VideoBingo() {
     const offer = r && videoBingo.extraBallOffer(r);
     if (!r || !offer) return;
     if (!buyExtra(offer.price, 'an extra ball')) return;
-    const { ball } = videoBingo.buyExtraBall(r);
+    videoBingo.buyExtraBall(r);
+    owe(videoBingo.videoWinnings(r));
     setShown(r.drawnCount);
     sfx.ball();
-    void ball;
     render();
     await sleep(300);
+    if (!alive() || r.settled) return;
     if (!videoBingo.extraBallOffer(r)) finish(r);
   };
 

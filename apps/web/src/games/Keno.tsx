@@ -11,7 +11,7 @@ import { COIN_STAKES, sleep, useWager } from './wager.ts';
 const RISKS: readonly KenoRisk[] = ['low', 'medium', 'high'];
 
 export default function Keno() {
-  const { stake, setStake, placeBet, settle, covers } = useWager('keno', 25);
+  const { stake, setStake, placeBet, settle, covers, owe, alive } = useWager('keno', 25);
   const commitment = useGame((s) => s.fairness.commitment);
   const [risk, setRisk] = useState<KenoRisk>('medium');
   const [picks, setPicks] = useState<number[]>([]);
@@ -44,12 +44,14 @@ export default function Keno() {
     const round = newRound('keno');
     setNonce(round.seed.nonce);
     const res = keno.playKeno(picks, risk, stake, round.rng('draw'));
+    owe(res.payout);
     setResult(res);
     for (let i = 1; i <= res.drawn.length; i++) {
       setShown(i);
       if (picks.includes(res.drawn[i - 1]!)) sfx.daub();
       else sfx.ball();
       await sleep(170);
+      if (!alive()) return;
     }
     settle(res.payout);
     round.log(`${res.catches}/${picks.length} caught → ${res.payout}`);

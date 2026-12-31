@@ -1,6 +1,7 @@
 import { useEffect, useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 import { art } from '../assets/art.ts';
 import { sfx } from '../lib/audio.ts';
+import { lessMotion } from '../lib/hooks.ts';
 import { letterFor } from '@beach-bingo/engine';
 import { TABLE_NAME, useGame, type Table } from '../state/store.ts';
 import { ballColor, formatCoins, formatCompact } from './format.ts';
@@ -237,9 +238,9 @@ export function Toasts() {
 }
 
 /* ---------- Celebration ---------- */
-export function Confetti({ pieces = 60 }: { pieces?: number }) {
+export function Confetti({ pieces = 36 }: { pieces?: number }) {
   const [items] = useState(() =>
-    Array.from({ length: pieces }, (_, i) => ({
+    Array.from({ length: lessMotion() ? 0 : pieces }, (_, i) => ({
       left: Math.random() * 100,
       delay: Math.random() * 0.6,
       dur: 1.6 + Math.random() * 1.4,
@@ -274,9 +275,10 @@ export function Counter({ value, duration = 600, format = (n: number) => n.toLoc
     const from = shown;
     if (from === value) return;
     const start = performance.now();
+    const ms = lessMotion() ? 0 : duration;
     let raf = 0;
     const step = (t: number) => {
-      const k = Math.min(1, (t - start) / duration);
+      const k = ms > 0 ? Math.min(1, (t - start) / ms) : 1;
       setShown(Math.round(from + (value - from) * (1 - (1 - k) ** 3)));
       if (k < 1) raf = requestAnimationFrame(step);
     };

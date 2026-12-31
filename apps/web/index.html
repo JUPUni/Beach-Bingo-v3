@@ -25,9 +25,13 @@
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preload" as="image" type="image/svg+xml" href="/src/assets/brand/beachbingo-logo-sticker.svg" fetchpriority="high" />
+    <link rel="preload" as="image" type="image/webp" href="/src/assets/island/bg-splash.webp" fetchpriority="high" />
   </head>
   <body>
-    <div id="root"></div>
+    <!-- The splash as the page arrives, before the game's code: the same markup and classes as
+         screens/Splash.tsx, so nothing moves when React takes over. -->
+    <div id="root"><div class="app"><div class="stage splash boot"><main class="stage__body"><div class="splash__logo"><img src="/src/assets/brand/beachbingo-logo-sticker.svg" alt="Beach Bingo" class="logo" width="600" height="514" /></div></main></div></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -46,10 +46,14 @@ class Hub {
   }
 }
 
-function wallet(coins = 1000): Wallet & { coins: number; won: number } {
+function wallet(coins = 1000): Wallet & { coins: number; won: number; held: number } {
   return {
     coins,
     won: 0,
+    held: 0,
+    hold(amount) {
+      this.held = amount;
+    },
     blocked: () => null,
     spend(amount) {
       if (this.coins < amount) return false;
@@ -157,6 +161,8 @@ describe('a live room', () => {
     await tick(100);
     expect(a.w.coins).toBe(980);
     expect(b.w.coins).toBe(990);
+    // Dropped now, both get their cards' price back.
+    expect([a.w.held, b.w.held]).toEqual([20, 10]);
     expect(a.m.peers.get(b.m.selfId)?.cards).toBe(1);
     expect(b.m.peers.get(a.m.selfId)?.cards).toBe(2);
     expect(b.m.poolPreview).toBe(Math.floor(30 * 0.88));
@@ -173,9 +179,12 @@ describe('a live room', () => {
     expect(a.m.myCards).toBe(0);
     expect(b.m.peers.get(a.m.selfId)?.cards).toBe(0);
 
+    // Dropped from here on, each is owed exactly what the round will pay them.
+    const held = [a.w.held, b.w.held];
     await tick(START_LEAD_MS);
     expect(a.m.status).toBe('drawing');
     await playUntil(a.m, () => a.m.status === 'finished' && b.m.status === 'finished', 40);
+    expect([a.m.myPayout, b.m.myPayout]).toEqual(held);
 
     expect(a.m.room!.drawn).toEqual(b.m.room!.drawn);
     expect(a.m.room!.wins).toEqual(b.m.room!.wins);

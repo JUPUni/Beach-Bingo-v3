@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 
 /** Re-render after mutating engine state held in a ref. */
 export function useForceRender(): () => void {
@@ -53,6 +53,26 @@ export function useNow(intervalMs = 1000): number {
   }, [intervalMs]);
   return now;
 }
+
+const onVisibility = (listener: () => void) => {
+  document.addEventListener('visibilitychange', listener);
+  return () => document.removeEventListener('visibilitychange', listener);
+};
+
+/**
+ * False while the player is in another app or tab. A solo round stops its clock then, so nobody
+ * loses a level or a stake to a phone call; a live room keeps going, since friends are playing.
+ */
+export function usePageVisible(): boolean {
+  return useSyncExternalStore(
+    onVisibility,
+    () => !document.hidden,
+    () => true,
+  );
+}
+
+/** Less motion, asked for by the phone or in the game's settings: skip the show, keep the news. */
+export const lessMotion = (): boolean => document.querySelector('.reduce-motion') !== null || matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Monotonic clock for event handlers (reaction times). */
 export const clock = (): number => performance.now();

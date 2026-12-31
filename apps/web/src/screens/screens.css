@@ -36,6 +36,11 @@
 }
 
 /* ---------- Splash ---------- */
+/* index.html's copy of the splash, up before the game's code arrives. */
+.boot {
+  background-image: url('../assets/island/bg-splash.webp');
+}
+
 .splash {
   align-items: center;
 }

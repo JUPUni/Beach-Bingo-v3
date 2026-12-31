@@ -3,7 +3,8 @@ import { markedMask, mathRng, modeInfo, rooms, type RoomPresetId, type RoomSettl
 import { art } from '../assets/art.ts';
 import { callBall, say, sfx } from '../lib/audio.ts';
 import { newRound } from '../lib/fair.ts';
-import { useModel } from '../lib/hooks.ts';
+import { useModel, usePageVisible } from '../lib/hooks.ts';
+import { announceClosed, roundId } from '../games/wager.ts';
 import { playerName, TABLE_NAME, useGame } from '../state/store.ts';
 import { Confetti, GreenButton, RewardPill } from '../ui/kit.tsx';
 import { formatCoins } from '../ui/format.ts';
@@ -59,6 +60,18 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
   const [feed, setFeed] = useState<string[]>([]);
   const [settlement, setSettlement] = useState<RoomSettlement | null>(null);
   const claimTimer = useRef<number | null>(null);
+  const visible = usePageVisible();
+  /** The round held in the store from the first card to the prize, so leaving never loses it. */
+  const held = useRef({ id: '', owed: 0, tickets: 0 });
+
+  useEffect(
+    () => () => {
+      if (claimTimer.current !== null) window.clearTimeout(claimTimer.current);
+      if (held.current.id) announceClosed(useGame.getState().closeRound(held.current.id));
+      held.current = { id: '', owed: 0, tickets: 0 };
+    },
+    [],
+  );
 
   useEffect(() => playedMode(preset), [playedMode, preset]);
 
@@ -67,7 +80,11 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
     const state = useGame.getState();
     const blocked = state.wagerBlockedReason(table);
     if (blocked) return toast(blocked, 'warn');
+    const ticket = state.freeGameCovers(cost, config.cardPrice, table);
     if (!state.charge(cost, { wager: true, table, base: config.cardPrice })) return toast(`Not enough ${TABLE_NAME[table]}`, 'warn');
+    const h = held.current;
+    held.current = { id: h.id || roundId(), owed: h.owed + (ticket ? 0 : cost), tickets: h.tickets + (ticket ? 1 : 0) };
+    useGame.getState().holdRound({ ...held.current, mode: preset, table, refund: true });
     rooms.buyCards(room, ME, count, (i) => fair.rng(`card:${i}`));
     setDaubs(me.cards.map((c) => markedMask(c, [])));
     sfx.coin();
@@ -77,9 +94,21 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
 
   // Lobby countdown → draw.
   useEffect(() => {
-    if (phase !== 'countdown') return;
+    if (phase !== 'countdown' || !visible) return;
     const id = window.setTimeout(() => {
       if (countdown <= 1) {
+        if (held.current.id) {
+          // The drum is fixed from here. Leave and the cards play on for you; a duel you walk out of is lost.
+          const result = isDuel ? null : rooms.previewRoom(room, fair.rng('draw'));
+          useGame.getState().holdRound({
+            id: held.current.id,
+            mode: preset,
+            table,
+            owed: result?.payouts[ME] ?? 0,
+            refund: false,
+            jackpot: (result?.jackpotPaid ?? 0) > 0,
+          });
+        }
         rooms.startDrawing(room, fair.rng('draw'));
         contributeJackpot(rooms.jackpotContribution(room), table);
         setPhase('drawing');
@@ -88,7 +117,7 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
       setCountdown((c) => c - 1);
     }, 1000);
     return () => window.clearTimeout(id);
-  }, [phase, countdown, room, fair, contributeJackpot, isDuel, table]);
+  }, [phase, countdown, visible, room, fair, contributeJackpot, isDuel, table, preset]);
 
   const announce = (wins: StageWin[]) => {
     for (const win of wins) {
@@ -107,6 +136,10 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
   };
 
   const finish = () => {
+    const id = held.current.id;
+    // Already paid when the screen went away.
+    if (id && useGame.getState().openRound?.id !== id) return;
+    held.current = { id: '', owed: 0, tickets: 0 };
     const s = rooms.settleRoom(room);
     setSettlement(s);
     recordWin(s.payouts[ME] ?? 0, { table });
@@ -130,7 +163,7 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
 
   // Ball ticker.
   useEffect(() => {
-    if (phase !== 'drawing') return;
+    if (phase !== 'drawing' || !visible) return;
     const id = window.setInterval(() => {
       if (room.phase !== 'drawing') return;
       const event = rooms.drawNext(room);
@@ -157,7 +190,7 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
     }, config.drawIntervalMs);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase]);
+  }, [phase, visible]);
 
   const claim = () => {
     const my = rooms.completedCards(room, ME);

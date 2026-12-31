@@ -120,8 +120,7 @@
   display: grid;
   place-items: center;
   padding: 2rem 1rem;
-  background: rgb(4 20 38 / 0.55);
-  backdrop-filter: blur(2px);
+  background: rgb(4 20 38 / 0.6);
 }
 
 .popup {
@@ -246,4 +245,30 @@
   font-size: 1.1rem;
   word-break: break-all;
   user-select: text;
+}
+
+/* ---------- A screen that did not load ---------- */
+.stage--failed {
+  align-items: center;
+  justify-content: center;
+}
+
+.stage__failed {
+  display: grid;
+  justify-items: center;
+  gap: 1rem;
+  margin: 2rem;
+  padding: 2rem;
+  text-align: center;
+}
+
+.stage__failed h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-weight: 400;
+  font-size: 2rem;
+}
+
+.stage__failed p {
+  margin: 0;
 }

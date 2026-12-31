@@ -106,7 +106,7 @@ export const BOOSTERS: Readonly<Record<BoosterId, { name: string; description: s
   seagull: { name: 'Seagull Auto-Daub', description: 'Daubs every called number for you this level.', price: 120 },
   crab: { name: 'Crab Pinch', description: 'Daub any one square, called or not.', price: 80 },
   wave: { name: 'Big Wave', description: '+5 balls when you run out.', price: 100 },
-  sun: { name: 'Golden Sun', description: 'Double coins for this level.', price: 60 },
+  sun: { name: 'Golden Sun', description: 'Double shells for this level.', price: 60 },
 };
 
 export type LevelStatus = 'playing' | 'won' | 'lost';

@@ -5,6 +5,7 @@ import { logExternalRound } from '../../lib/fair.ts';
 import { ONCHAIN_STAKES_ENABLED } from '../../solana/config.ts';
 import { playerName, useGame } from '../../state/store.ts';
 import { toast } from '../../ui/toast.ts';
+import { announceClosed } from '../../games/wager.ts';
 import { LiveRoomMachine, type LiveEvent } from './machine.ts';
 import { connectRoom } from './net.ts';
 
@@ -59,6 +60,10 @@ export function useLiveRoom(opts: { code: string; host: boolean; preset?: RoomPr
             spend: (amount, currency) => useGame.getState().charge(amount, { wager: true, table: currency, base: machine.config?.cardPrice }),
             refund: (amount, currency) => useGame.getState().refund(amount, { table: currency }),
             win: (amount, currency) => useGame.getState().recordWin(amount, { table: currency }),
+            hold: (amount, currency, refund) => {
+              const mode = machine.preset;
+              if (mode) useGame.getState().holdRound({ id: `live:${id}`, mode, table: currency, owed: amount, refund });
+            },
           },
           connect: connectRoom,
           onEvent: (event) => react(machine, event),
@@ -77,6 +82,8 @@ export function useLiveRoom(opts: { code: string; host: boolean; preset?: RoomPr
         if (s.listeners.size === 0) {
           s.snapshot.machine?.leave();
           stores.delete(id);
+          // Walked out of a round already dealt: the cards play on for the others, and for you.
+          announceClosed(useGame.getState().closeRound(`live:${id}`));
         }
       };
     },

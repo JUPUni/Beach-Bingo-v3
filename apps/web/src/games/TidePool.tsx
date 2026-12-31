@@ -13,7 +13,7 @@ const SEAS: readonly SeaState[] = ['calm', 'choppy', 'storm'];
 const SEA_LABEL: Record<SeaState, string> = { calm: '🌤️ Calm', choppy: '🌊 Choppy', storm: '⛈️ Storm' };
 
 export default function TidePool() {
-  const { stake, setStake, placeBet, settle, covers } = useWager('tidePool', 25);
+  const { stake, setStake, placeBet, settle, covers, owe, alive } = useWager('tidePool', 25);
   const commitment = useGame((s) => s.fairness.commitment);
   const [sea, setSea] = useState<SeaState>('calm');
   const [count, setCount] = useState(2);
@@ -38,11 +38,13 @@ export default function TidePool() {
     const round = newRound('tidePool');
     setNonce(round.seed.nonce);
     const res = tidePool.playTidePool(cards, sea, stake, round.rng('draw'));
+    owe(res.payout);
     setResult(res);
     for (let i = 1; i <= res.drawn.length; i++) {
       setRevealed(i);
       if (i % 3 === 0) sfx.reel();
       await sleep(i > res.drawn.length - 5 ? 180 : 55);
+      if (!alive()) return;
     }
     settle(res.payout);
     round.log(`${res.cards.map((c) => `${c.lines}L`).join(' ')} → ${res.payout}`);
