@@ -71,7 +71,7 @@ import {
   getMintSize,
   getMintToInstruction,
 } from '@solana-program/token-2022';
-import { commitSeed, createServerSeed, rooms } from '../../../packages/engine/src/index.ts';
+import { commitSeed, createServerSeed, duelEntropy, rooms } from '../../../packages/engine/src/index.ts';
 import { buildRoom, makeCode } from '../src/rooms/live/protocol.ts';
 import {
   cancelRoomIx,
@@ -212,16 +212,18 @@ if (cmd === 'init-config') {
   console.log('  funded', explorer(funded.signature));
 
   const serverSeed = createServerSeed();
+  const guestSeed = createServerSeed();
   const commitment = commitSeed(serverSeed);
   const code = makeCode();
   const opened = await sendSigned(rpc, host.address, [host.keyPair], [await openRoomIx(host.address, code, stake, commitment)]);
   const roomPda = await roomAddress(host.address, code);
   console.log(`  opened room ${code} at ${roomPda} with ${formatSol(stake)}: ${explorer(opened.signature)}`);
 
-  const joined = await sendSigned(rpc, guest.address, [guest.keyPair], [await joinRoomIx(guest.address, roomPda)]);
+  const joined = await sendSigned(rpc, guest.address, [guest.keyPair], [await joinRoomIx(guest.address, { address: roomPda, stake, commitment }, guestSeed)]);
   const room = await fetchRoom(rpc, roomPda);
+  const entropy = duelEntropy(commitment, guestSeed);
   console.log(`  guest joined: ${explorer(joined.signature)}`);
-  console.log(`  state ${room.state} · entropy ${room.entropy.slice(0, 16)}… · joined slot ${room.joinedSlot}`);
+  console.log(`  state ${room.state} · entropy ${entropy.slice(0, 16)}… · joined slot ${room.joinedSlot}`);
 
   // The engine's own answer, from the seed and the entropy the chain fixed.
   const replay = buildRoom(
@@ -232,7 +234,7 @@ if (cmd === 'init-config') {
       { id: 'host', name: 'Host', cards: 1 },
       { id: 'guest', name: 'Guest', cards: 1 },
     ],
-    room.entropy,
+    entropy,
   );
   while (replay.phase === 'drawing') rooms.drawNext(replay);
   const win = replay.wins[0];
@@ -240,7 +242,7 @@ if (cmd === 'init-config') {
   console.log(`  engine says: ${winners.join(' and ')} on ball ${win.ballCount}`);
 
   const before = { host: await balance(host.address), guest: await balance(guest.address), treasury: await balance(config.treasury) };
-  const settled = await sendSigned(rpc, payer.address, [payer.keyPair], [await settleIx(room, config.treasury, payer.address, serverSeed)]);
+  const settled = await sendSigned(rpc, payer.address, [payer.keyPair], [await settleIx(room, payer.address, serverSeed, guestSeed)]);
   console.log(`  settled by the payer: ${explorer(settled.signature)}`);
   const after = { host: await balance(host.address), guest: await balance(guest.address), treasury: await balance(config.treasury) };
   const pot = stake * 2n;
@@ -501,6 +503,7 @@ if (cmd === 'init-config') {
   console.log(`  funded ${sym}`, explorer(tokens.signature));
 
   const serverSeed = createServerSeed();
+  const guestSeed = createServerSeed();
   const commitment = commitSeed(serverSeed);
   const code = makeCode();
   const opened = await sendSigned(rpc, host.address, [host.keyPair], [await openRoomTokenIx(host.address, code, stake, commitment, entry)]);
@@ -508,10 +511,11 @@ if (cmd === 'init-config') {
   const vault = await vaultAddress(roomPda, entry.mint, entry.tokenProgram);
   console.log(`  opened room ${code} at ${roomPda} with ${fmtUnits(stake, entry, sym)}; vault ${vault}: ${explorer(opened.signature)}`);
   let room = await fetchRoom(rpc, roomPda);
-  const joined = await sendSigned(rpc, guest.address, [guest.keyPair], [await joinRoomTokenIx(guest.address, room)]);
+  const joined = await sendSigned(rpc, guest.address, [guest.keyPair], [await joinRoomTokenIx(guest.address, room, guestSeed)]);
   room = await fetchRoom(rpc, roomPda);
+  const entropy = duelEntropy(commitment, guestSeed);
   console.log(`  guest joined: ${explorer(joined.signature)}`);
-  console.log(`  state ${room.state} · mint ${room.mint} · fee ${room.feeBps} bps · entropy ${room.entropy.slice(0, 16)}… · vault holds ${await tokenBalance(rpc, vault)} base units`);
+  console.log(`  state ${room.state} · mint ${room.mint} · fee ${room.feeBps} bps · entropy ${entropy.slice(0, 16)}… · vault holds ${await tokenBalance(rpc, vault)} base units`);
   if (room.mint !== entry.mint || room.tokenProgram !== entry.tokenProgram || room.feeBps !== entry.feeBps) throw new Error('the room snapshot does not match the registry entry');
 
   const replay = buildRoom(
@@ -522,7 +526,7 @@ if (cmd === 'init-config') {
       { id: 'host', name: 'Host', cards: 1 },
       { id: 'guest', name: 'Guest', cards: 1 },
     ],
-    room.entropy,
+    entropy,
   );
   while (replay.phase === 'drawing') rooms.drawNext(replay);
   const win = replay.wins[0];
@@ -531,7 +535,7 @@ if (cmd === 'init-config') {
 
   const read = async () => ({ host: await tokenBalance(rpc, hostAta), guest: await tokenBalance(rpc, guestAta), treasury: await tokenBalance(rpc, entry.treasuryAta), hostSol: await balance(host.address) });
   const before = await read();
-  const settled = await sendSigned(rpc, payer.address, [payer.keyPair], [await settleTokenIx(room, payer.address, serverSeed)]);
+  const settled = await sendSigned(rpc, payer.address, [payer.keyPair], [await settleTokenIx(room, payer.address, serverSeed, guestSeed)]);
   console.log(`  settled by the payer: ${explorer(settled.signature)}`);
   const after = await read();
   const pot = stake * 2n;
@@ -682,7 +686,7 @@ if (cmd === 'init-config') {
     if (!list) throw new Error('this pack is not sold for SOL');
     expectedPaid = packPrice(list, seeker ? config.seekerDiscountBps : 0);
     const solBefore = await balance(payer.address);
-    sent = await sendSigned(rpc, payer.address, [payer.keyPair], [await buyPackIx(payer.address, config.treasury, pack, proof)]);
+    sent = await sendSigned(rpc, payer.address, [payer.keyPair], [await buyPackIx(payer.address, config.treasury, pack, { maxPrice: expectedPaid, minCoins: config.packCoins[pack] }, proof)]);
     const spent = solBefore - (await balance(payer.address));
     console.log(`  list ${formatSol(list)}${seeker ? ` · Seeker −${config.seekerDiscountBps} bps` : ''} → ${formatSol(expectedPaid)} expected`);
     console.log(
@@ -713,7 +717,7 @@ if (cmd === 'init-config') {
     const buyerAta = tokens.atas[0];
     const before = { buyer: await tokenBalance(rpc, buyerAta), treasury: await tokenBalance(rpc, entry.treasuryAta) };
     buyerBefore = await fetchBuyer(rpc, buyer.address);
-    sent = await sendSigned(rpc, buyer.address, [buyer.keyPair], [await buyPackTokenIx(buyer.address, entry, pack, buyerProof, config.treasury)]);
+    sent = await sendSigned(rpc, buyer.address, [buyer.keyPair], [await buyPackTokenIx(buyer.address, entry, pack, { maxPrice: expectedPaid, minCoins: config.packCoins[pack] }, buyerProof, config.treasury)]);
     const after = { buyer: await tokenBalance(rpc, buyerAta), treasury: await tokenBalance(rpc, entry.treasuryAta) };
     moved = { buyer: before.buyer - after.buyer, treasury: after.treasury - before.treasury };
     console.log(`  list ${fmtUnits(list, entry, symbol(entry))} · ${seeker ? `Seeker deal ${entry.discountBps} + ${config.seekerDiscountBps} bps` : 'no Seeker proof, list price'} → ${expectedPaid} base units (${fmtUnits(expectedPaid, entry, symbol(entry))})`);
