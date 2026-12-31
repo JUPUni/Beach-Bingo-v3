@@ -47,10 +47,11 @@ import { openHallIx } from './waveHall.ts';
  * instruction handlers, the money paths, and the promise that matters most: the chain pays the
  * player the engine names when it replays the same seed and entropy.
  *
- * Build the program first: `programs/wave_duel/build.sh`. Without the .so the suite
+ * This is the build with staked rooms (`--features rooms`); mainnet's has none, which
+ * waveToken.test.ts checks. Build the program first: `programs/wave_duel/build.sh`. Without the .so the suite
  * is skipped, so the rest of the tests run on a machine without the Solana toolchain.
  */
-const SO = new URL('../../../../programs/wave_duel/target/deploy/wave_duel.so', import.meta.url).pathname;
+const SO = new URL('../../../../programs/wave_duel/target/deploy/wave_duel_rooms.so', import.meta.url).pathname;
 const PROGRAM = '6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH' as Address;
 const SOL = 1_000_000_000n;
 const STAKE = 100_000_000n; // 0.1 SOL

@@ -4,7 +4,7 @@
 // programs/wave_duel/target/deploy, its upgrade authority is a fresh key pair that starts with
 // 1,000 SOL, and the key pair is written to a file the scripts can read.
 //
-//   node scripts/qa/local-chain.mjs [--halls] [--port 8899] [--keypair /tmp/local-deployer.json]
+//   node scripts/qa/local-chain.mjs [--rooms | --halls] [--port 8899] [--keypair /tmp/local-deployer.json]
 //
 //   RPC_URL=http://127.0.0.1:8899 KEYPAIR=/tmp/local-deployer.json pnpm --filter @beach-bingo/engine \
 //     exec tsx ../../apps/web/scripts/mainnet/setup.mjs plan
@@ -19,11 +19,12 @@ import { ataAddress, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from '../../src/solana/
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
-const halls = args.includes('--halls');
+/** Mainnet's build, the shop alone, unless a rehearsal asks for staked rooms, or for rooms and halls. */
+const build = args.includes('--halls') ? 'wave_duel_halls' : args.includes('--rooms') ? 'wave_duel_rooms' : 'wave_duel';
 const port = Number(opt('--port', 8899));
 const keypairFile = opt('--keypair', '/tmp/local-deployer.json');
 const PROGRAM = address('6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH');
-const SO = new URL(`../../../../programs/wave_duel/target/deploy/${halls ? 'wave_duel_halls' : 'wave_duel'}.so`, import.meta.url).pathname;
+const SO = new URL(`../../../../programs/wave_duel/target/deploy/${build}.so`, import.meta.url).pathname;
 
 const svm = new LiteSVM().withTransactionHistory(0n);
 svm.addProgramFromFile(PROGRAM, SO);
@@ -139,4 +140,4 @@ createServer((req, res) => {
     const parsed = JSON.parse(body);
     res.writeHead(200, cors).end(JSON.stringify(Array.isArray(parsed) ? parsed.map(answer) : answer(parsed)));
   });
-}).listen(port, '127.0.0.1', () => console.log(`local chain on http://127.0.0.1:${port} · ${halls ? 'with halls' : 'the mainnet build'} · deployer ${deployer} (${keypairFile})`));
+}).listen(port, '127.0.0.1', () => console.log(`local chain on http://127.0.0.1:${port} · ${build} · deployer ${deployer} (${keypairFile})`));

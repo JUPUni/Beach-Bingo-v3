@@ -1,8 +1,9 @@
 # wave_duel
 
-> Rooms changed on 2026-12-31: both players commit a seed and the slot hash is no longer used; halls are
-> behind the `halls` build feature and not in the mainnet build. docs/ESCROW.md is the current protocol,
-> docs/SECURITY-REVIEW.md says why. Build both with `./build.sh`.
+> Rooms changed on 2026-12-31: both players commit a seed and the slot hash is no longer used. Rooms are
+> behind the `rooms` build feature and halls behind `halls`; **the mainnet build has neither**, only the
+> config, the mint registry and the coin shop. docs/ESCROW.md is the current protocol,
+> docs/SECURITY-REVIEW.md says why. Build all three with `./build.sh`.
 
 Trustless Wave Rush escrows for Beach Bingo, as an Anchor 1.2 program (`6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH`).
 The host commits to a seed, players stake SOL or a registered token into a PDA, and anyone can
@@ -201,9 +202,9 @@ the HMAC pads computed once per round, and a card's completion ball read off the
 # (tests/vectors/rounds.json for rooms, tests/vectors/halls.json for halls).
 cd programs/wave_duel && cargo test --release
 
-# The deployable program (target/deploy/wave_duel.so, 636 KB; the
-# devnet program-data account holds 303,048 bytes, so the upgrade needs
-# `solana program extend 6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH 450000` first).
+# The programs: target/deploy/wave_duel.so (mainnet: the shop alone, 400 KB), wave_duel_rooms.so
+# (636 KB) and wave_duel_halls.so (823 KB, for devnet, whose program-data account holds 303,048
+# bytes: `solana program extend 6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH 550000` first).
 ./build.sh
 
 # The clients against the .so in LiteSVM (skipped when the .so is missing): the 11 SOL tests and

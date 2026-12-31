@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { grantUpgradeAuthority } from './litesvmSupport.ts';
@@ -114,10 +115,18 @@ import { buyerAddress, buyPackIx, buyPackTokenIx, decodeBuyer, packPrice } from 
  * Build the program first: `programs/wave_duel/build.sh`. Without the .so the suite
  * is skipped, so the rest of the tests run on a machine without the Solana toolchain.
  */
-/** Both builds: what mainnet gets, and the devnet one that also has halls. */
+/** Every build: the shop alone, which is what mainnet gets; with staked rooms; with rooms and halls. */
 const BUILDS = [
-  { name: 'wave_duel', halls: false },
-  { name: 'wave_duel_halls', halls: true },
+  { name: 'wave_duel', staked: false, halls: false },
+  { name: 'wave_duel_rooms', staked: true, halls: false },
+  { name: 'wave_duel_halls', staked: true, halls: true },
+];
+/** Every instruction that takes, moves or returns a stake. The shop's build must know none of them. */
+const STAKE_INSTRUCTIONS = [
+  'open_room', 'join_room', 'reveal_guest', 'cancel_room', 'settle', 'claim_timeout',
+  'open_room_token', 'join_room_token', 'cancel_room_token', 'settle_token', 'claim_timeout_token', 'claim_credit', 'prove_seeker_room',
+  'open_hall', 'join_hall', 'lock_hall', 'cancel_hall', 'settle_hall', 'claim_timeout_hall',
+  'open_hall_token', 'join_hall_token', 'cancel_hall_token', 'settle_hall_token', 'claim_timeout_hall_token', 'claim_credit_hall', 'prove_seeker_hall',
 ];
 const soPath = (name: string) => new URL(`../../../../programs/wave_duel/target/deploy/${name}.so`, import.meta.url).pathname;
 const PROGRAM = '6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH' as Address;
@@ -160,7 +169,7 @@ const terms = (feeBps: number, seekerFeeBps: number, discountBps = 0, packPrices
   discountBps,
 });
 
-describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on LiteSVM', ({ name, halls }) => {
+describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on LiteSVM', ({ name, staked, halls }) => {
   let svm: LiteSVM;
   let admin: Wallet;
   let treasury: Wallet;
@@ -487,7 +496,7 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
     await fails(admin, [await registerMintIx(admin.address, treasury.address, plain, TOKEN_PROGRAM, terms(FEE_BPS, 300))], 'AccountNotInitialized');
   });
 
-  it('plays a USDC room: open, join, settle, and every account holds what the engine replay says', async () => {
+  it.runIf(staked)('plays a USDC room: open, join, settle, and every account holds what the engine replay says', async () => {
     const code = 'TKRMA';
     const u = await entry(usdc);
     const hostAta = await ataAddress(host.address, usdc, TOKEN_PROGRAM);
@@ -525,7 +534,7 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
     expect(hostSolBefore - balance(host)).toBe(5_000n); // the open's transaction fee; both rents came back
   });
 
-  it('cancels a token room before a join, returning the stake, the vault rent and the room rent', async () => {
+  it.runIf(staked)('cancels a token room before a join, returning the stake, the vault rent and the room rent', async () => {
     const code = 'TKCAN';
     const hostAta = await ataAddress(host.address, pyusd, TOKEN_2022_PROGRAM);
     const before = { tokens: tokens(hostAta)!, sol: balance(host) };
@@ -628,7 +637,7 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
     expect(tokens(p.treasuryAta)! - treasuryBefore).toBe(split.fee + split.dust);
   });
 
-  it('credits a frozen recipient, pays the rest, and claim_credit pays it later, closing vault and room with the rent to the host', async () => {
+  it.runIf(staked)('credits a frozen recipient, pays the rest, and claim_credit pays it later, closing vault and room with the rent to the host', async () => {
     const code = 'TKFRZ';
     const hostAta = await ataAddress(host.address, usdc, TOKEN_PROGRAM);
     const guestAta = await ataAddress(guests[0]!.address, usdc, TOKEN_PROGRAM);
@@ -668,7 +677,7 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
     expect(balance(host) - before.hostSol).toBe(room.lamports + vaultRent);
   });
 
-  it('pays pro rata, without reverting, when a permanent delegate emptied part of the vault', async () => {
+  it.runIf(staked)('pays pro rata, without reverting, when a permanent delegate emptied part of the vault', async () => {
     const code = 'TKDEG';
     const p = await entry(pyusd);
     const hostAta = await ataAddress(host.address, pyusd, TOKEN_2022_PROGRAM);
@@ -694,7 +703,7 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
     expect(tokens(p.treasuryAta)! - before.treasury).toBe(available - hostPaid - guestPaid);
   });
 
-  it('set_config after a join changes nothing for that round, in tokens and in SOL', async () => {
+  it.runIf(staked)('set_config after a join changes nothing for that round, in tokens and in SOL', async () => {
     const hostAta = await ataAddress(host.address, usdc, TOKEN_PROGRAM);
     const guestAta = await ataAddress(guests[0]!.address, usdc, TOKEN_PROGRAM);
     const oldTreasuryAta = (await entry(usdc)).treasuryAta;
@@ -733,7 +742,7 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
     await setConfig({ feeBps: FEE_BPS }, treasury.address);
   });
 
-  it('a disabled mint blocks opens and joins but not settlement', async () => {
+  it.runIf(staked)('a disabled mint blocks opens and joins but not settlement', async () => {
     const { seed, room } = await openAndJoin(usdc, 'TKDSB');
     const u = await entry(usdc);
     await ok(admin, [await setMintIx(admin.address, usdc, terms(FEE_BPS, 300), false)]);
@@ -745,23 +754,27 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
   });
 
   it('the pauser can pause and cannot unpause; paused blocks opens and purchases, not settlement', async () => {
-    const { seed, room } = await openAndJoin(usdc, 'TKPAU');
+    const running = staked ? await openAndJoin(usdc, 'TKPAU') : null;
     await setConfig({ pauser: pauser.address, solPackPrices: [SOL / 10n, 0n, 0n, 0n] });
     await fails(stranger, [await pauseIx(stranger.address)], 'NotPauser');
     await ok(pauser, [await pauseIx(pauser.address)]);
     expect((await config()).paused).toBe(true);
-    await fails(host, [await openRoomTokenIx(host.address, 'TKPA2', STAKE, commitSeed(createServerSeed()), await entry(usdc))], 'Paused');
-    await fails(host, [await openRoomIx(host.address, 'SAPA2', 10_000_000n, commitSeed(createServerSeed()))], 'Paused');
+    if (staked) {
+      await fails(host, [await openRoomTokenIx(host.address, 'TKPA2', STAKE, commitSeed(createServerSeed()), await entry(usdc))], 'Paused');
+      await fails(host, [await openRoomIx(host.address, 'SAPA2', 10_000_000n, commitSeed(createServerSeed()))], 'Paused');
+    }
     await fails(host, [await buyPackIx(host.address, treasury.address, 0, ANY)], 'Paused');
     // Only the admin's set_config unpauses: the pauser's own set_config is refused.
     await fails(pauser, [await setConfigIx(pauser.address, treasury.address, { ...configTerms(await config()), paused: false })], 'ConstraintHasOne');
-    await ok(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))]);
-    expect(await readRoom(host, 'TKPAU')).toBeNull();
+    if (running) {
+      await ok(stranger, [await settleTokenIx(running.room, stranger.address, running.seed, guestSeedOf(running.room))]);
+      expect(await readRoom(host, 'TKPAU')).toBeNull();
+    }
     await setConfig({ paused: false });
     expect((await config()).paused).toBe(false);
   });
 
-  it('prove_seeker with a mock SGT group lowers the fee; a wrong group, or no token, is refused', async () => {
+  it.runIf(staked)('prove_seeker with a mock SGT group lowers the fee; a wrong group, or no token, is refused', async () => {
     await setConfig({ sgtGroup, solSeekerFeeBps: 250 });
     const sgtAccount = await ataAddress(host.address, sgtMint, TOKEN_2022_PROGRAM);
     const wrongAccount = await ataAddress(host.address, otherGroupMint, TOKEN_2022_PROGRAM);
@@ -848,6 +861,34 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
     expect(decodeBuyer(other, new Uint8Array(must(other).data))).toMatchObject({ wallet: guests[0]!.address, purchases: 1 });
   });
 
+  it('sells nothing in a mint the admin switched off', async () => {
+    const s = await entry(skr);
+    const t = terms(s.feeBps, s.seekerFeeBps, s.discountBps, s.packPrices);
+    await ok(admin, [await setMintIx(admin.address, skr, t, false)]);
+    await fails(host, [await buyPackTokenIx(host.address, s, 1, ANY, null, treasury.address)], 'MintDisabled');
+    await ok(admin, [await setMintIx(admin.address, skr, t, true)]);
+    await ok(host, [await buyPackTokenIx(host.address, s, 1, ANY, null, treasury.address)]);
+  });
+
+  it.runIf(!staked)('takes no stake from anyone while the shop is open: the program has no such instruction', async () => {
+    expect((await config()).paused).toBe(false);
+    await ok(host, [await buyPackIx(host.address, treasury.address, 0, ANY)]);
+    // What our own client would send, were it switched on by mistake.
+    const u = await entry(usdc);
+    const before = { sol: balance(host), tokens: tokens(await ataAddress(host.address, usdc, TOKEN_PROGRAM)) };
+    await fails(host, [await openRoomIx(host.address, 'SNONE', 10_000_000n, commitSeed(createServerSeed()))], 'InstructionFallbackNotFound');
+    await fails(host, [await openRoomTokenIx(host.address, 'TNONE', STAKE, commitSeed(createServerSeed()), u)], 'InstructionFallbackNotFound');
+    expect(await readRoom(host, 'SNONE')).toBeNull();
+    expect(await readRoom(host, 'TNONE')).toBeNull();
+    expect(before.sol - balance(host)).toBe(2n * 5_000n); // two transaction fees, nothing else
+    expect(tokens(await ataAddress(host.address, usdc, TOKEN_PROGRAM))).toBe(before.tokens);
+    // And every other one, whoever sends it: Anchor looks the name up before it reads an account.
+    for (const ix of STAKE_INSTRUCTIONS) {
+      const data = createHash('sha256').update(`global:${ix}`).digest().subarray(0, 8);
+      await fails(stranger, [{ programAddress: PROGRAM, accounts: [meta(stranger.address, AccountRole.WRITABLE_SIGNER)], data: new Uint8Array(data) }], 'InstructionFallbackNotFound');
+    }
+  });
+
   it('refuses a purchase the shop repriced after the buyer saw it', async () => {
     const c = await config();
     const s = await entry(skr);
@@ -873,7 +914,7 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
     await setConfig({}, treasury.address);
   });
 
-  it('a paused mint fails cleanly and settles once resumed', async () => {
+  it.runIf(staked)('a paused mint fails cleanly and settles once resumed', async () => {
     const { seed, room } = await openAndJoin(pausable, 'TKPMT');
     await ok(admin, [getPauseInstruction({ mint: pausable, authority: signer(admin) })]);
     await fails(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))], 'MintPaused');
@@ -884,7 +925,7 @@ describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on
     expect(await readRoom(host, 'TKPMT')).toBeNull();
   });
 
-  it('gives the pot, in tokens, to whoever kept its side: the guest once its half is out, else the host', async () => {
+  it.runIf(staked)('gives the pot, in tokens, to whoever kept its side: the guest once its half is out, else the host', async () => {
     const guestAta = await ataAddress(guests[0]!.address, usdc, TOKEN_PROGRAM);
     const hostAta = await ataAddress(host.address, usdc, TOKEN_PROGRAM);
     const treasuryAta = (await entry(usdc)).treasuryAta;

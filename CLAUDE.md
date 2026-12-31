@@ -5,18 +5,16 @@ first, then `docs/MAINNET.md` (the launch runbook) and `docs/DAPP_STORE.md` (the
 
 ## The goal (owner, 2026-10-06)
 
-Ship a production game: **Solana dApp Store first**, also played at beachbingo.xyz. Everything on:
-the chain Coin Shop **and staked rooms** (the owner chose real-money stakes knowingly; the risk is
-in docs/PRODUCTION.md). Regulation: only the bare minimum to get on and stay on the dApp Store —
+Ship a production game: **Solana dApp Store first**, also played at beachbingo.xyz. **The chain Coin
+Shop opens first** (owner, 2026-12-31); staked rooms come later (the risk is in docs/PRODUCTION.md). Regulation: only the bare minimum to get on and stay on the dApp Store —
 the 18+ declaration, the Washington block (`/api/geo`), the cool-off, the terms and privacy pages.
 Publisher: a **Delaware LLC** (documents to follow; approved on the dApp Store).
 
 ## Review of 2026-12-31 (read docs/SECURITY-REVIEW.md)
 
-Branch **`claude/mainnet-readiness`** joins `main` and `claude/practical-cray-imztyh` and is the
-newest work; nothing on it is merged, deployed or on mainnet. Staked rooms draw from two seeds now;
-halls are out of the mainnet build; the advice is shop first, stakes after an outside audit and
-legal advice (the owner decides). Rehearse any mainnet step on
+Merged into `main` and live on the site; nothing is on mainnet. **The owner chose the coin shop first**
+(2026-12-31): the mainnet program is built without staked rooms or halls (`rooms` and `halls` build
+features), and stakes wait for an outside audit, legal advice and the owner's word. Rehearse any mainnet step on
 `node apps/web/scripts/qa/local-chain.mjs`. The program on devnet is still the old one, so the new
 client needs a devnet upgrade before it can play there.
 
@@ -38,7 +36,7 @@ client needs a devnet upgrade before it can play there.
 2. The LLC's **legal name and support email** (terms and privacy pages name no entity yet).
 3. The **`.secrets` folder** (program key pair `wave_duel-keypair.json`, deployer) from the devnet
    work, or "new address". It is NOT in this checkout; without it the program id changes.
-4. **~7.5 SOL** for the mainnet deploy (about 3.6 stays as rent).
+4. **~5 SOL** for the mainnet deploy (about 2.3 stays as rent).
 5. A **paid RPC URL**. Never by email; keys and RPC URLs go into a session or a terminal.
 
 Then, in order: deploy and `setup.mjs apply` → test-buy a pack → `handover` to jola.skr → build
@@ -61,6 +59,6 @@ by grepping the live page for a string the commit added.
 - The live site is pinned to a commit, so merging is not needed for a deploy.
 - `apps/site/public/app/` is the committed game bundle (`pnpm site:app`). Production today is
   built **without** program flags: the shop shows "opens soon" and stake/admin UI is hidden.
-- The program: `programs/wave_duel/build.sh` (both builds).
+- The program: `programs/wave_duel/build.sh` (three builds; `wave_duel.so`, the shop alone, is mainnet's).
 - Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`.
 - Android SDK for `release.sh` must be installed per session (not kept).

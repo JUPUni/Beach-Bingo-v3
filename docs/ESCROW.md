@@ -370,7 +370,7 @@ case × 1.5, and `waveToken.test.ts` asserts that headroom.
 ```bash
 cd programs/wave_duel
 cargo test --release               # 7 tests: room and hall vectors, room == two-card hall, the message bytes, int() at the edge
-./build.sh                         # → target/deploy/wave_duel.so (mainnet) and wave_duel_halls.so (devnet)
+./build.sh                         # → target/deploy/wave_duel.so (mainnet: the shop alone), wave_duel_rooms.so and wave_duel_halls.so (devnet)
 cd ../..
 pnpm --filter @beach-bingo/web test  # runs the LiteSVM suites (5 room, 6 hall, 15 token tests) when the .so exists, else skips them
 ```
@@ -378,9 +378,9 @@ pnpm --filter @beach-bingo/web test  # runs the LiteSVM suites (5 room, 6 hall, 
 `cargo build-sbf` writes a fresh key pair to `target/deploy/`; that is not the program id. The
 program's key pair is `.secrets/wave_duel-keypair.json` and the deployer's `.secrets/devnet-deployer.json`
 (`.secrets/` is ignored by git). The program-data account on devnet holds 303,048 bytes, so the
-token upgrade first needs `solana program extend 6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH 450000
---keypair .secrets/devnet-deployer.json --url devnet` (about 3.1 SOL more rent), then
-`solana program deploy target/deploy/wave_duel.so --program-id .secrets/wave_duel-keypair.json
+token upgrade first needs `solana program extend 6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH 550000
+--keypair .secrets/devnet-deployer.json --url devnet` (`solana rent 550000` gives the cost), then
+`solana program deploy target/deploy/wave_duel_halls.so --program-id .secrets/wave_duel-keypair.json
 --keypair .secrets/devnet-deployer.json --url devnet` upgrades in place while the deployer is the
 upgrade authority. Any room or hall still open at the upgrade keeps the old layout and cannot be
 read by the new program, so upgrade with none open. The first instruction after the upgrade must be
