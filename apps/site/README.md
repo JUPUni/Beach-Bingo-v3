@@ -1,6 +1,6 @@
 # beachbingo.xyz
 
-The public site: the Season 3 landing page, the game itself at `/app/`, the `/play` browser rooms and
+The public site: the ALL NEW landing page, the game itself at `/app/`, the `/play` browser rooms and
 the beta download gate.
 Static files and one serverless function, served by the Vercel project **website**, which also
 holds the `beachbingo.xyz` and `www.beachbingo.xyz` domains.
@@ -10,7 +10,7 @@ holds the `beachbingo.xyz` and `www.beachbingo.xyz` domains.
 | `public/index.html` | The landing page. Hand-written, in the Fete Labs site's grammar with the Beach Bingo palette. |
 | `public/assets/` | What the page loads: fonts, the logo, the sea and shell, the screenshots, the link card. Made by the build. |
 | `public/favicon.*`, `apple-touch-icon.png` | The brand kit's web icons. Made by the build. |
-| `public/app/` | The Season 3 game (`apps/web`), built for `/app/`. Both Play now buttons open it. Made by `pnpm site:app`. |
+| `public/app/` | The game (`apps/web`), built for `/app/`. Both Play now buttons open it. Made by `pnpm site:app`. |
 | `public/play/index.html` | The browser multiplayer rooms (peer to peer over Nostr relays). Not linked from the landing page. |
 | `public/assets/icon-512.png` | The old site's icon address. It holds the new icon now. |
 | `api/download.js` | The beta APK gate: `/api/download?code=…` checks the code, `&dl=1` redirects to the APK. Reads `DOWNLOAD_CODE` and `APK_SECRET_NAME` from the project's environment. |

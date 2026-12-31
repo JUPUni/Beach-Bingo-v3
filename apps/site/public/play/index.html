@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Beach Bingo &mdash; Multiplayer</title>
 <meta name="theme-color" content="#01060A" />
-<meta name="description" content="Beach Bingo Season 3 — real multiplayer bingo in your browser. Create a room, share the code, race your friends." />
+<meta name="description" content="ALL NEW Beach Bingo: real multiplayer bingo in your browser. Create a room, share the code, race your friends." />
 <!-- BUILD:icons -->
 <link rel="icon" href="/favicon.ico?v=29947a6221" sizes="32x32">
 <link rel="icon" href="/favicon.svg?v=c0db643629" type="image/svg+xml">
@@ -238,7 +238,7 @@ input[type=text]:focus { border-color: var(--bio); }
 
 <div class="top">
   <a class="brand" href="/">Beach Bingo<span>.</span></a>
-  <span class="tag" id="netTag">Season 3 &middot; multiplayer beta</span>
+  <span class="tag" id="netTag">ALL NEW &middot; multiplayer beta</span>
 </div>
 
 <main class="shell">
@@ -346,7 +346,7 @@ input[type=text]:focus { border-color: var(--bio); }
 <script type="module">
 'use strict';
 /* ═══════════════════════════════════════════════════════════════════
-   BEACH BINGO — Season 3 multiplayer core.
+   BEACH BINGO multiplayer core.
 
    No game server. A room shares a 32-byte seed and a start moment;
    from those, every client independently derives the full ball
@@ -564,7 +564,7 @@ function leaveRoom() {
   stopTimers();
   S.net = null; S.code = null; S.game = null; S.peers.clear();
   history.replaceState(null, '', location.pathname + location.search);
-  $('netTag').textContent = 'Season 3 · multiplayer beta';
+  $('netTag').textContent = 'ALL NEW · multiplayer beta';
   $('endOverlay').hidden = true;
   show('home');
 }

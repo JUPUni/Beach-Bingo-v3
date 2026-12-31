@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Builds the Season 3 game (apps/web) and puts it at public/app/, which beachbingo.xyz serves
+// Builds the game (apps/web) and puts it at public/app/, which beachbingo.xyz serves
 // at /app/. Run it after any change to the game or the engine:
 //
 //   pnpm --filter @beach-bingo/site app

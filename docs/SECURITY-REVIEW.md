@@ -58,7 +58,7 @@ and by running it: the compiled program in LiteSVM, and the whole mainnet setup 
 
 | Instruction | SOL | Token | Limit sent (SOL / token) |
 |---|---|---|---|
-| open | 13,926 | 61,299 | 30,000 / 90,000 |
+| open | 13,926 | 61,299 | 30,000 / 160,000 |
 | join | 9,506 | 23,325 | 30,000 / 60,000 |
 | reveal_guest | 5,536 | 5,536 | 15,000 |
 | settle | 19,230 | 42,823 | 50,000 / 100,000 |

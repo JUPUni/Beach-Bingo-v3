@@ -277,17 +277,24 @@ describe('a live room', () => {
   });
 
   it('settles a duel on the earliest valid shout and locks out a false one', async () => {
-    const { a, b } = await lobby(hub, 'riptideDuel');
-    a.m.buy(1);
-    b.m.buy(1);
-    await tick(100);
-    expect(a.m.poolPreview).toBe(95);
-    a.m.start();
-    await tick(START_LEAD_MS + 100);
-    expect(a.m.status).toBe('drawing');
-
     const complete = (m: LiveRoomMachine, id: string) => rooms.completedCards(m.room!, id).length > 0;
-    await playUntil(a.m, () => complete(a.m, a.m.selfId) || complete(a.m, b.m.selfId));
+    let { a, b } = await lobby(hub, 'riptideDuel');
+    for (;;) {
+      a.m.buy(1);
+      b.m.buy(1);
+      await tick(100);
+      expect(a.m.poolPreview).toBe(95);
+      a.m.start();
+      await tick(START_LEAD_MS + 100);
+      expect(a.m.status).toBe('drawing');
+      await playUntil(a.m, () => complete(a.m, a.m.selfId) || complete(a.m, b.m.selfId));
+      if (!complete(a.m, a.m.selfId) || !complete(a.m, b.m.selfId)) break;
+      // The cards are random: now and then one ball completes both, which is the next test's case. Deal again.
+      a.m.leave();
+      b.m.leave();
+      hub = new Hub();
+      ({ a, b } = await lobby(hub, 'riptideDuel'));
+    }
     const winner = complete(a.m, a.m.selfId) ? a : b;
     const loser = winner === a ? b : a;
     const ball = a.m.room!.drawn.length;
