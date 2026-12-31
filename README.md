@@ -86,7 +86,7 @@ lookup (it needs `getProgramAccounts`); `scripts/seeker-id.mjs <wallet>` answers
 would show.
 
 ```bash
-cd programs/wave_duel && cargo test --release && cargo build-sbf   # the program and its engine vectors
+cd programs/wave_duel && cargo test --release && ./build.sh        # the program and its engine vectors
 pnpm --filter @beach-bingo/web test                                  # includes the LiteSVM suites when the .so exists
 ADMIN="pnpm --filter @beach-bingo/engine exec tsx ../../apps/web/scripts/wave-duel-admin.mjs"
 $ADMIN round 0.02                                                    # a scripted SOL room on devnet

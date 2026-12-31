@@ -49,7 +49,7 @@ import {
   getTransferCheckedInstruction,
   type ExtensionArgs,
 } from '@solana-program/token-2022';
-import { commitSeed, createServerSeed, rooms } from '@beach-bingo/engine';
+import { commitSeed, createServerSeed, duelEntropy, rooms } from '@beach-bingo/engine';
 import { buildRoom } from '../rooms/live/protocol.ts';
 import {
   configAddress,
@@ -62,6 +62,8 @@ import {
   pauseIx,
   roomAddress,
   setConfigIx,
+  revealGuestIx,
+  roomDeadline,
   settleIx,
   SYSTEM_PROGRAM,
   TIMEOUT_SLOTS,
@@ -99,6 +101,7 @@ import {
   type MintEntryAccount,
   type MintTerms,
 } from './waveToken.ts';
+import { ROOM_CU } from './computeUnits.ts';
 import { buyerAddress, buyPackIx, buyPackTokenIx, decodeBuyer, packPrice } from './shop.ts';
 
 /**
@@ -108,16 +111,23 @@ import { buyerAddress, buyPackIx, buyPackTokenIx, decodeBuyer, packPrice } from 
  * an SKR-like SPL mint, a pausable mint, the mints registration must refuse, and a mock Seeker
  * Genesis Token group. Every payout is checked to the base unit against the engine's own replay.
  *
- * Build the program first: `cd programs/wave_duel && cargo build-sbf`. Without the .so the suite
+ * Build the program first: `programs/wave_duel/build.sh`. Without the .so the suite
  * is skipped, so the rest of the tests run on a machine without the Solana toolchain.
  */
-const SO = new URL('../../../../programs/wave_duel/target/deploy/wave_duel.so', import.meta.url).pathname;
+/** Both builds: what mainnet gets, and the devnet one that also has halls. */
+const BUILDS = [
+  { name: 'wave_duel', halls: false },
+  { name: 'wave_duel_halls', halls: true },
+];
+const soPath = (name: string) => new URL(`../../../../programs/wave_duel/target/deploy/${name}.so`, import.meta.url).pathname;
 const PROGRAM = '6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH' as Address;
 const SOL = 1_000_000_000n;
 const STAKE = 5_000_000n; // 5 units of a 6-decimal token
 const FEE_BPS = 500;
 const SLOT_HASH = new Uint8Array(32).fill(9);
 const UNIT = 1_000_000n;
+/** A quote that accepts whatever the program asks; the refusals have their own test. */
+const ANY = { maxPrice: 2n ** 64n - 1n, minCoins: 0 };
 
 interface Wallet {
   keyPair: CryptoKeyPair;
@@ -150,7 +160,7 @@ const terms = (feeBps: number, seekerFeeBps: number, discountBps = 0, packPrices
   discountBps,
 });
 
-describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
+describe.each(BUILDS.filter((b) => existsSync(soPath(b.name))))('$name tokens on LiteSVM', ({ name, halls }) => {
   let svm: LiteSVM;
   let admin: Wallet;
   let treasury: Wallet;
@@ -268,6 +278,20 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     return ata;
   };
   const programOf = (mint: Address): Address => (mint === usdc || mint === skr ? TOKEN_PROGRAM : TOKEN_2022_PROGRAM);
+  /** Each room's guest seed, as the guest's own device keeps it. */
+  const guestSeeds = new Map<string, string>();
+  const guestSeedOf = (room: { address: Address }): string => guestSeeds.get(room.address)!;
+  const newGuestSeed = (room: { address: Address }): string => {
+    const seed = createServerSeed();
+    guestSeeds.set(room.address, seed);
+    return seed;
+  };
+  /** Print what an instruction used and hold the client's limit to at least 1.3× of it. */
+  const cu = (label: string, result: { computeUnitsConsumed(): bigint }, limit: number) => {
+    const used = Number(result.computeUnitsConsumed());
+    console.log(`${label}: ${used} CU, limit ${limit}`);
+    expect(used * 1.3).toBeLessThanOrEqual(limit);
+  };
   /** The engine's answer for a room: the winners (0 host, 1 guest). */
   const engineWinners = (room: RoomAccount, serverSeed: string): number[] => {
     const state = buildRoom(
@@ -278,7 +302,7 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
         { id: 'host', name: 'Host', cards: 1 },
         { id: 'guest', name: 'Guest', cards: 1 },
       ],
-      room.entropy,
+      room.entropy ?? duelEntropy(room.commitment, guestSeedOf(room)),
     );
     while (state.phase === 'drawing') rooms.drawNext(state);
     return state.wins[0]!.winners.map((w) => (w.playerId === 'host' ? 0 : 1));
@@ -301,16 +325,16 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
   /** Open and join a token room; the players' ATAs must be funded. */
   const openAndJoin = async (mint: Address, code: string, stake = STAKE) => {
     const seed = createServerSeed();
-    await ok(host, [await openRoomTokenIx(host.address, code, stake, commitSeed(seed), await entry(mint))]);
+    cu('open_room_token', await ok(host, [await openRoomTokenIx(host.address, code, stake, commitSeed(seed), await entry(mint))]), ROOM_CU.openToken);
     let room = (await readRoom(host, code))!;
-    await ok(guests[0]!, [await joinRoomTokenIx(guests[0]!.address, room)]);
+    cu('join_room_token', await ok(guests[0]!, [await joinRoomTokenIx(guests[0]!.address, room, newGuestSeed(room))]), ROOM_CU.joinToken);
     room = (await readRoom(host, code))!;
     return { seed, room };
   };
 
   beforeAll(async () => {
     svm = new LiteSVM();
-    svm.addProgramFromFile(PROGRAM, SO);
+    svm.addProgramFromFile(PROGRAM, soPath(name));
     configureProgram(PROGRAM);
     svm.setSlotHashes([{ slot: svm.getClock().slot, hash: getBase58Decoder().decode(SLOT_HASH) }]);
     [admin, treasury, pauser, freezer, delegate, host, stranger, ...guests] = await Promise.all(Array.from({ length: 14 }, wallet));
@@ -481,13 +505,13 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     expect(hostTokensBefore - tokens(hostAta)!).toBe(STAKE);
     const vaultRent = BigInt(must(vault).lamports);
     // The SOL instructions refuse a token room, so its rent can never be paid out as if it were a pot.
-    await fails(stranger, [await settleIx(room, treasury.address, stranger.address, seed)], 'NotSolEscrow');
-    await fails(stranger, [await settleTokenIx(room, stranger.address, 'ab'.repeat(32))], 'BadReveal');
+    await fails(stranger, [await settleIx(room, stranger.address, seed, guestSeedOf(room))], 'NotSolEscrow');
+    await fails(stranger, [await settleTokenIx(room, stranger.address, 'ab'.repeat(32), guestSeedOf(room))], 'BadReveal');
     await fails(stranger, [await claimTimeoutTokenIx(room, stranger.address)], 'TooEarly');
 
     const before = { host: tokens(hostAta)!, guest: tokens(guestAta)!, treasury: tokens(treasuryAta)!, hostSol: balance(host) };
-    const result = await ok(stranger, [await settleTokenIx(room, stranger.address, seed)]);
-    console.log(`settle_token (USDC-like, SPL Token): ${result.computeUnitsConsumed()} CU`);
+    const result = await ok(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))]);
+    cu('settle_token (USDC-like)', result, ROOM_CU.settleToken);
     expect(await readRoom(host, code)).toBeNull();
     expect(exists(vault)).toBe(false);
     const expected = roomPayout(room, seed);
@@ -510,14 +534,14 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     const vault = await vaultAddress(room.address, pyusd, TOKEN_2022_PROGRAM);
     expect(tokens(vault)).toBe(STAKE);
     await fails(stranger, [await cancelRoomTokenIx({ ...room, host: stranger.address })], 'ConstraintHasOne');
-    await ok(host, [await cancelRoomTokenIx(room)]);
+    cu('cancel_room_token', await ok(host, [await cancelRoomTokenIx(room)]), ROOM_CU.cancelToken);
     expect(await readRoom(host, code)).toBeNull();
     expect(exists(vault)).toBe(false);
     expect(tokens(hostAta)).toBe(before.tokens);
     expect(before.sol - balance(host)).toBe(2n * 5_000n); // two transaction fees, nothing else
   });
 
-  it('seats a PYUSD-like hall of three (2/1/3 cards), settles it to the base unit, and the forfeit on timeout pays the guests', async () => {
+  it.runIf(halls)('seats a PYUSD-like hall of three (2/1/3 cards), settles it to the base unit, and the forfeit on timeout pays the guests', async () => {
     const code = 'TKHA3';
     const seed = createServerSeed();
     const p = await entry(pyusd);
@@ -577,7 +601,7 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     expect(tokens(p.treasuryAta)! - treasuryBefore2).toBe(forfeit.dust);
   });
 
-  it('settles an 8 x 4 PYUSD-like hall inside the compute limit', async () => {
+  it.runIf(halls)('settles an 8 x 4 PYUSD-like hall inside the compute limit', async () => {
     const code = 'TKH88';
     const seed = createServerSeed();
     const p = await entry(pyusd);
@@ -615,7 +639,7 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     // Both players' accounts are frozen by the issuer before the reveal, so whoever wins is credited.
     for (const ata of [hostAta, guestAta]) await ok(freezer, [getFreezeAccountInstruction({ account: ata, mint: usdc, owner: signer(freezer) }, { programAddress: TOKEN_PROGRAM })]);
     const before = { host: tokens(hostAta)!, guest: tokens(guestAta)!, treasury: tokens(treasuryAta)!, hostSol: balance(host) };
-    await ok(stranger, [await settleTokenIx(room, stranger.address, seed)]);
+    await ok(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))]);
     const expected = roomPayout(room, seed);
     let settled = (await readRoom(host, code))!;
     expect(settled.settled).toBe(true);
@@ -627,14 +651,14 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     expect(tokens(hostAta)).toBe(before.host);
     expect(tokens(guestAta)).toBe(before.guest);
     // Nothing else works on a settled room, and a creditor owed nothing cannot claim.
-    await fails(stranger, [await settleTokenIx(settled, stranger.address, seed)], 'NotReady');
+    await fails(stranger, [await settleTokenIx(settled, stranger.address, seed, guestSeedOf(settled))], 'NotReady');
     await fails(stranger, [await claimCreditIx(settled, TREASURY_CREDIT, stranger.address)], 'NothingToClaim');
     // Still frozen: the claim is refused, nothing moves.
     const creditors = [0, 1].filter((i) => settled.credits[i]! > 0n);
     await fails(stranger, [await claimCreditIx(settled, creditors[0]!, stranger.address)], 'NotPayable');
     for (const ata of [hostAta, guestAta]) await ok(freezer, [getThawAccountInstruction({ account: ata, mint: usdc, owner: signer(freezer) }, { programAddress: TOKEN_PROGRAM })]);
     for (const i of creditors) {
-      await ok(stranger, [await claimCreditIx(settled, i, stranger.address)]);
+      cu('claim_credit', await ok(stranger, [await claimCreditIx(settled, i, stranger.address)]), ROOM_CU.credit);
       settled = (await readRoom(host, code)) ?? settled;
     }
     expect(await readRoom(host, code)).toBeNull();
@@ -658,7 +682,7 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     const available = tokens(vault)!;
     expect(available).toBe(2n * STAKE - seized);
     const before = { host: tokens(hostAta)!, guest: tokens(guestAta)!, treasury: tokens(p.treasuryAta)! };
-    await ok(stranger, [await settleTokenIx(room, stranger.address, seed)]);
+    cu('settle_token (PYUSD-like)', await ok(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))]), ROOM_CU.settleToken);
     expect(await readRoom(host, code)).toBeNull();
     expect(exists(vault)).toBe(false);
     const nominal = roomPayout(room, seed);
@@ -677,7 +701,8 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     const { seed, room } = await openAndJoin(usdc, 'TKSNP');
     const solSeed = createServerSeed();
     await ok(host, [await openRoomIx(host.address, 'SASNP', 10_000_000n, commitSeed(solSeed))]);
-    await ok(guests[0]!, [await joinRoomIx(guests[0]!.address, (await readRoom(host, 'SASNP'))!.address)]);
+    const solOpen = (await readRoom(host, 'SASNP'))!;
+    await ok(guests[0]!, [await joinRoomIx(guests[0]!.address, solOpen, newGuestSeed(solOpen))]);
     const solRoom = (await readRoom(host, 'SASNP'))!;
 
     // The admin doubles the fee and moves the treasury to a stranger: open rounds keep their snapshot.
@@ -686,7 +711,7 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     expect((await readRoom(host, 'TKSNP'))!).toMatchObject({ feeBps: FEE_BPS, treasury: treasury.address });
 
     const before = { host: tokens(hostAta)!, guest: tokens(guestAta)!, treasury: tokens(oldTreasuryAta)! };
-    await ok(stranger, [await settleTokenIx(room, stranger.address, seed)]);
+    await ok(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))]);
     const expected = roomPayout(room, seed); // room.feeBps is the snapshot: 500, not 1,000
     expect({ host: tokens(hostAta)! - before.host, guest: tokens(guestAta)! - before.guest, treasury: tokens(oldTreasuryAta)! - before.treasury }).toEqual({
       host: expected.host,
@@ -694,9 +719,9 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
       treasury: expected.treasury,
     });
 
-    await fails(stranger, [await settleIx(solRoom, stranger.address, stranger.address, solSeed)], 'TreasuryMismatch');
+    await fails(stranger, [await settleIx(solRoom, stranger.address, solSeed, guestSeedOf(solRoom), stranger.address)], 'TreasuryMismatch');
     const solBefore = { host: balance(host), guest: balance(guests[0]!), treasury: balance(treasury) };
-    await ok(stranger, [await settleIx(solRoom, solRoom.treasury, stranger.address, solSeed)]);
+    await ok(stranger, [await settleIx(solRoom, stranger.address, solSeed, guestSeedOf(solRoom))]);
     const pot = 20_000_000n;
     const fee = (pot * BigInt(FEE_BPS)) / 10_000n;
     const prize = pot - fee;
@@ -714,7 +739,7 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     await ok(admin, [await setMintIx(admin.address, usdc, terms(FEE_BPS, 300), false)]);
     expect((await entry(usdc)).enabled).toBe(false);
     await fails(host, [await openRoomTokenIx(host.address, 'TKDS2', STAKE, commitSeed(createServerSeed()), u)], 'MintDisabled');
-    await ok(stranger, [await settleTokenIx(room, stranger.address, seed)]);
+    await ok(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))]);
     expect(await readRoom(host, 'TKDSB')).toBeNull();
     await ok(admin, [await setMintIx(admin.address, usdc, terms(FEE_BPS, 300), true)]);
   });
@@ -727,10 +752,10 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     expect((await config()).paused).toBe(true);
     await fails(host, [await openRoomTokenIx(host.address, 'TKPA2', STAKE, commitSeed(createServerSeed()), await entry(usdc))], 'Paused');
     await fails(host, [await openRoomIx(host.address, 'SAPA2', 10_000_000n, commitSeed(createServerSeed()))], 'Paused');
-    await fails(host, [await buyPackIx(host.address, treasury.address, 0)], 'Paused');
+    await fails(host, [await buyPackIx(host.address, treasury.address, 0, ANY)], 'Paused');
     // Only the admin's set_config unpauses: the pauser's own set_config is refused.
     await fails(pauser, [await setConfigIx(pauser.address, treasury.address, { ...configTerms(await config()), paused: false })], 'ConstraintHasOne');
-    await ok(stranger, [await settleTokenIx(room, stranger.address, seed)]);
+    await ok(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))]);
     expect(await readRoom(host, 'TKPAU')).toBeNull();
     await setConfig({ paused: false });
     expect((await config()).paused).toBe(false);
@@ -757,20 +782,21 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     await ok(host, [await openRoomTokenIx(host.address, 'TKSG2', STAKE, commitSeed(seed), u)]);
     room = (await readRoom(host, 'TKSG2'))!;
     await ok(host, [await proveSeekerRoomIx(room, { tokenAccount: sgtAccount, mint: sgtMint })]);
-    await ok(guests[0]!, [await joinRoomTokenIx(guests[0]!.address, room)]);
+    await ok(guests[0]!, [await joinRoomTokenIx(guests[0]!.address, room, newGuestSeed(room))]);
     room = (await readRoom(host, 'TKSG2'))!;
     expect(room.feeBps).toBe(300);
     const treasuryBefore = tokens(u.treasuryAta)!;
-    const result = await ok(stranger, [await settleTokenIx(room, stranger.address, seed)]);
+    const result = await ok(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))]);
     expect(tokens(u.treasuryAta)! - treasuryBefore).toBe(roomPayout(room, seed).treasury);
     expect(result.logs().some((l) => l.startsWith('Program data: '))).toBe(true);
 
     // SOL rooms use the config's Seeker tier; a hall proves the same way.
     await ok(host, [await openRoomIx(host.address, 'SASGT', 10_000_000n, commitSeed(createServerSeed()))]);
     let solRoom = (await readRoom(host, 'SASGT'))!;
-    await ok(host, [await proveSeekerRoomIx(solRoom, { tokenAccount: sgtAccount, mint: sgtMint })]);
+    cu('prove_seeker_room', await ok(host, [await proveSeekerRoomIx(solRoom, { tokenAccount: sgtAccount, mint: sgtMint })]), ROOM_CU.prove);
     solRoom = (await readRoom(host, 'SASGT'))!;
     expect(solRoom).toMatchObject({ feeBps: 250, seeker: true, mint: null });
+    if (!halls) return;
     await ok(host, [await openHallTokenIx(host.address, 'TKSGH', STAKE, 3, 1, commitSeed(createServerSeed()), u)]);
     let hall = (await readHall(host, 'TKSGH'))!;
     await fails(host, [await proveSeekerHallIx(hall, { tokenAccount: wrongAccount, mint: otherGroupMint })], 'NotSeeker');
@@ -788,17 +814,17 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     const readBuyer = () => decodeBuyer(buyer, new Uint8Array(must(buyer).data))!;
 
     let before = balance(treasury);
-    await ok(host, [await buyPackIx(host.address, treasury.address, 0)]);
+    await ok(host, [await buyPackIx(host.address, treasury.address, 0, ANY)]);
     expect(balance(treasury) - before).toBe(solPrice);
     expect(readBuyer()).toMatchObject({ wallet: host.address, coinsTotal: BigInt(c.packCoins[0]!), purchases: 1 });
-    await fails(host, [await buyPackIx(host.address, treasury.address, 1)], 'PackNotForSale');
-    await fails(host, [await buyPackIx(host.address, treasury.address, 4)], 'BadPack');
-    await fails(host, [await buyPackIx(host.address, stranger.address, 0)], 'ConstraintHasOne');
+    await fails(host, [await buyPackIx(host.address, treasury.address, 1, ANY)], 'PackNotForSale');
+    await fails(host, [await buyPackIx(host.address, treasury.address, 4, ANY)], 'BadPack');
+    await fails(host, [await buyPackIx(host.address, stranger.address, 0, ANY)], 'ConstraintHasOne');
 
     // The Seeker discount needs the on-chain proof; a wrong token pays nothing and fails.
     before = balance(treasury);
-    await fails(host, [await buyPackIx(host.address, treasury.address, 0, { tokenAccount: await ataAddress(host.address, otherGroupMint, TOKEN_2022_PROGRAM), mint: otherGroupMint })], 'NotSeeker');
-    await ok(host, [await buyPackIx(host.address, treasury.address, 0, { tokenAccount: sgtAccount, mint: sgtMint })]);
+    await fails(host, [await buyPackIx(host.address, treasury.address, 0, ANY, { tokenAccount: await ataAddress(host.address, otherGroupMint, TOKEN_2022_PROGRAM), mint: otherGroupMint })], 'NotSeeker');
+    await ok(host, [await buyPackIx(host.address, treasury.address, 0, ANY, { tokenAccount: sgtAccount, mint: sgtMint })]);
     expect(balance(treasury) - before).toBe(packPrice(solPrice, 1_000));
     expect(readBuyer()).toMatchObject({ coinsTotal: 2n * BigInt(c.packCoins[0]!), purchases: 2 });
 
@@ -807,19 +833,30 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     const s = await entry(skr);
     const hostAta = await ataAddress(host.address, skr, TOKEN_PROGRAM);
     let tokensBefore = { host: tokens(hostAta)!, treasury: tokens(s.treasuryAta)! };
-    await ok(host, [await buyPackTokenIx(host.address, s, 1, null, treasury.address)]);
+    await ok(host, [await buyPackTokenIx(host.address, s, 1, ANY, null, treasury.address)]);
     expect(tokensBefore.host - tokens(hostAta)!).toBe(25n * UNIT);
     expect(tokens(s.treasuryAta)! - tokensBefore.treasury).toBe(25n * UNIT);
     tokensBefore = { host: tokens(hostAta)!, treasury: tokens(s.treasuryAta)! };
-    await ok(host, [await buyPackTokenIx(host.address, s, 1, { tokenAccount: sgtAccount, mint: sgtMint }, treasury.address)]);
+    await ok(host, [await buyPackTokenIx(host.address, s, 1, ANY, { tokenAccount: sgtAccount, mint: sgtMint }, treasury.address)]);
     expect(tokensBefore.host - tokens(hostAta)!).toBe(packPrice(25n * UNIT, 3_000));
-    await fails(host, [await buyPackTokenIx(host.address, s, 2, null, treasury.address)], 'PackNotForSale');
-    await fails(host, [await buyPackTokenIx(host.address, await entry(usdc), 0, null, treasury.address)], 'PackNotForSale');
+    await fails(host, [await buyPackTokenIx(host.address, s, 2, ANY, null, treasury.address)], 'PackNotForSale');
+    await fails(host, [await buyPackTokenIx(host.address, await entry(usdc), 0, ANY, null, treasury.address)], 'PackNotForSale');
     expect(readBuyer()).toMatchObject({ coinsTotal: 2n * BigInt(c.packCoins[0]!) + 2n * BigInt(c.packCoins[1]!), purchases: 4 });
     // Another wallet's record is its own, and a wallet cannot pay into someone else's.
-    await ok(guests[0]!, [await buyPackIx(guests[0]!.address, treasury.address, 0)]);
+    await ok(guests[0]!, [await buyPackIx(guests[0]!.address, treasury.address, 0, ANY)]);
     const other = await buyerAddress(guests[0]!.address);
     expect(decodeBuyer(other, new Uint8Array(must(other).data))).toMatchObject({ wallet: guests[0]!.address, purchases: 1 });
+  });
+
+  it('refuses a purchase the shop repriced after the buyer saw it', async () => {
+    const c = await config();
+    const s = await entry(skr);
+    const price = c.solPackPrices[0]!;
+    const coins = c.packCoins[0]!;
+    await fails(host, [await buyPackIx(host.address, treasury.address, 0, { maxPrice: price - 1n, minCoins: coins })], 'PackTermsChanged');
+    await fails(host, [await buyPackIx(host.address, treasury.address, 0, { maxPrice: price, minCoins: coins + 1 })], 'PackTermsChanged');
+    await fails(host, [await buyPackTokenIx(host.address, s, 1, { maxPrice: 25n * UNIT - 1n, minCoins: 0 }, null, treasury.address)], 'PackTermsChanged');
+    await ok(host, [await buyPackIx(host.address, treasury.address, 0, { maxPrice: price, minCoins: coins })]);
   });
 
   it('token purchases pay the treasury the config names at the time of purchase', async () => {
@@ -829,35 +866,46 @@ describe.skipIf(!existsSync(SO))('wave_duel tokens on LiteSVM', () => {
     await ok(admin, [getCreateAssociatedTokenIdempotentInstruction({ payer: signer(admin), ata: movedAta, owner: moved.address, mint: skr, tokenProgram: TOKEN_PROGRAM })]);
     await setConfig({}, moved.address);
     const before = tokens(movedAta) ?? 0n;
-    await ok(host, [await buyPackTokenIx(host.address, s, 1, null, moved.address)]);
+    await ok(host, [await buyPackTokenIx(host.address, s, 1, ANY, null, moved.address)]);
     expect(tokens(movedAta)! - before).toBe(25n * UNIT);
     // The account recorded at registration is no longer the destination.
-    await fails(host, [await buyPackTokenIx(host.address, s, 1, null, treasury.address)], 'TreasuryMismatch');
+    await fails(host, [await buyPackTokenIx(host.address, s, 1, ANY, null, treasury.address)], 'TreasuryMismatch');
     await setConfig({}, treasury.address);
   });
 
   it('a paused mint fails cleanly and settles once resumed', async () => {
     const { seed, room } = await openAndJoin(pausable, 'TKPMT');
     await ok(admin, [getPauseInstruction({ mint: pausable, authority: signer(admin) })]);
-    await fails(stranger, [await settleTokenIx(room, stranger.address, seed)], 'MintPaused');
+    await fails(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))], 'MintPaused');
     await fails(host, [await openRoomTokenIx(host.address, 'TKPM2', STAKE, commitSeed(createServerSeed()), await entry(pausable))], 'MintPaused');
     expect((await readRoom(host, 'TKPMT'))!.state).toBe('ready');
     await ok(admin, [getResumeInstruction({ mint: pausable, authority: signer(admin) })]);
-    await ok(stranger, [await settleTokenIx(room, stranger.address, seed)]);
+    await ok(stranger, [await settleTokenIx(room, stranger.address, seed, guestSeedOf(room))]);
     expect(await readRoom(host, 'TKPMT')).toBeNull();
   });
 
-  it('gives the guest the pot, in tokens, when the host never reveals', async () => {
+  it('gives the pot, in tokens, to whoever kept its side: the guest once its half is out, else the host', async () => {
     const guestAta = await ataAddress(guests[0]!.address, usdc, TOKEN_PROGRAM);
+    const hostAta = await ataAddress(host.address, usdc, TOKEN_PROGRAM);
     const treasuryAta = (await entry(usdc)).treasuryAta;
-    const { room } = await openAndJoin(usdc, 'TKTMX');
-    svm.warpToSlot(room.joinedSlot + TIMEOUT_SLOTS + 1n);
-    const before = { guest: tokens(guestAta)!, treasury: tokens(treasuryAta)! };
-    await ok(guests[0]!, [await claimTimeoutTokenIx(room, guests[0]!.address)]);
     const pot = 2n * STAKE;
     const fee = (pot * BigInt(FEE_BPS)) / 10_000n;
+    await openAndJoin(usdc, 'TKTMX');
+    const open = (await readRoom(host, 'TKTMX'))!;
+    await ok(guests[0]!, [await revealGuestIx(guests[0]!.address, open.address, guestSeedOf(open))]);
+    const room = (await readRoom(host, 'TKTMX'))!;
+    await fails(guests[0]!, [await claimTimeoutTokenIx(room, guests[0]!.address)], 'TooEarly');
+    svm.warpToSlot(roomDeadline(room).slot + 1n);
+    const before = { guest: tokens(guestAta)!, treasury: tokens(treasuryAta)! };
+    cu('claim_timeout_token', await ok(guests[0]!, [await claimTimeoutTokenIx(room, guests[0]!.address)]), ROOM_CU.claimToken);
     expect(tokens(guestAta)! - before.guest).toBe(pot - fee);
     expect(tokens(treasuryAta)! - before.treasury).toBe(fee);
     expect(await readRoom(host, 'TKTMX')).toBeNull();
+
+    const { room: quiet } = await openAndJoin(usdc, 'TKTMH');
+    svm.warpToSlot(roomDeadline(quiet).slot + 1n);
+    const hostBefore = tokens(hostAta)!;
+    await ok(host, [await claimTimeoutTokenIx(quiet, host.address)]);
+    expect(tokens(hostAta)! - hostBefore).toBe(pot - fee);
   });
 });

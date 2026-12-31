@@ -58,6 +58,17 @@ export function sha256Hex(text: string): string {
   return bytesToHex(sha256(utf8ToBytes(text)));
 }
 
+/**
+ * The client seed of a staked 1v1 room, `sha256(host commitment ‖ guest seed)`, as the escrow program
+ * computes it (programs/wave_duel, `Room::entropy_from`). Both players' secrets go into the round:
+ * the host's as the server seed, the guest's here, so neither can know the draw before both are out.
+ */
+export function duelEntropy(hostCommitment: string, guestSeed: string): string {
+  assertServerSeed(hostCommitment);
+  assertServerSeed(guestSeed);
+  return bytesToHex(sha256(hexToBytes(hostCommitment + guestSeed)));
+}
+
 function assertServerSeed(serverSeed: string): void {
   if (!HEX_64.test(serverSeed)) {
     throw new Error('serverSeed must be 32 bytes of lowercase hex');

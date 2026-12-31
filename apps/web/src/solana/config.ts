@@ -8,9 +8,16 @@ export const CLUSTER: Cluster = import.meta.env.VITE_SOLANA_CLUSTER === 'devnet'
 
 export const CHAIN = `solana:${CLUSTER}` as const;
 
-export const RPC_URL =
-  import.meta.env.VITE_SOLANA_RPC_URL ||
-  (CLUSTER === 'devnet' ? 'https://api.devnet.solana.com' : 'https://api.mainnet-beta.solana.com');
+/**
+ * The RPC endpoints, best first: `VITE_SOLANA_RPC_URL` takes one URL or several separated by commas,
+ * and a request the first cannot answer goes to the next (rpcFailover.ts). They ship in the bundle, so
+ * a provider key in them is public: restrict it to beachbingo.xyz at the provider.
+ */
+export const RPC_URLS: readonly string[] = (import.meta.env.VITE_SOLANA_RPC_URL || (CLUSTER === 'devnet' ? 'https://api.devnet.solana.com' : 'https://api.mainnet-beta.solana.com'))
+  .split(',')
+  .map((u: string) => u.trim())
+  .filter(Boolean);
+export const RPC_URL: string = RPC_URLS[0]!;
 
 /**
  * Where the Seeker ID (`.skr`) lookup reads: always mainnet, whatever cluster the build plays on,
@@ -43,6 +50,12 @@ export const CHAIN_SHOP_ENABLED = WAVE_DUEL_PROGRAM !== null;
  * Mainnet runs the shop with this off: wagered bingo is regulated gambling (docs/PRODUCTION.md).
  */
 export const ONCHAIN_STAKES_ENABLED = import.meta.env.VITE_ENABLE_ONCHAIN_STAKES === 'true' && WAVE_DUEL_PROGRAM !== null;
+
+/**
+ * Tables of up to eight ("halls") are a devnet demonstration only: the mainnet program is built
+ * without them (docs/SECURITY-REVIEW.md), so the picker shows them only with `VITE_ENABLE_HALLS=true`.
+ */
+export const HALLS_ENABLED = ONCHAIN_STAKES_ENABLED && import.meta.env.VITE_ENABLE_HALLS === 'true';
 
 /** True inside the Solana Mobile dApp Store WebView shell (`npx solana-mobile webshell`). */
 export function isWebShell(): boolean {

@@ -1,5 +1,5 @@
-import { getStructEncoder, getU64Encoder, getU8Encoder, type Address, type Instruction } from '@solana/kit';
-import { program, type SolanaRpc } from './waveDuel.ts';
+import { getStructEncoder, getU64Encoder, getU8Encoder, isWritableRole, type Address, type Instruction, type TransactionSendingSigner } from '@solana/kit';
+import { send, type Sent, type SolanaRpc } from './waveDuel.ts';
 import { COMPUTE_BUDGET_PROGRAM, setComputeUnitLimitIx } from './waveHall.ts';
 
 /**
@@ -47,17 +47,34 @@ export function clampedMedianFee(fees: readonly bigint[], floor = PRIORITY_FEE_F
 /** The priority fee in lamports for `units` at `price` micro-lamports each, rounded up as the runtime does. */
 export const priorityFeeLamports = (units: number, price: bigint): bigint => (BigInt(units) * price + 999_999n) / 1_000_000n;
 
-/** What transactions writing the program paid per unit lately, clamped; the floor when the RPC cannot say. */
-export async function priorityFee(rpc: SolanaRpc, programAddress: Address = program()): Promise<bigint> {
+/**
+ * The accounts these instructions write: what a priority fee is really bid for. Asking the RPC about
+ * the program's own address says nothing, since a program is only ever read, never write-locked.
+ */
+export function writableAccounts(instructions: readonly Instruction[]): Address[] {
+  const out = new Set<Address>();
+  for (const ix of instructions) for (const a of ix.accounts ?? []) if (isWritableRole(a.role)) out.add(a.address);
+  return [...out].slice(0, 128);
+}
+
+/** What transactions writing these accounts paid per unit lately, clamped; the floor when the RPC cannot say. */
+export async function priorityFee(rpc: SolanaRpc, writable: readonly Address[]): Promise<bigint> {
   try {
-    const fees = await rpc.getRecentPrioritizationFees([programAddress]).send();
+    const fees = await rpc.getRecentPrioritizationFees([...writable]).send();
     return clampedMedianFee(fees.map((f) => BigInt(f.prioritizationFee)));
   } catch {
     return PRIORITY_FEE_FLOOR;
   }
 }
 
-/** The two instructions every purchase starts with: the unit limit, then the price. */
-export async function purchaseBudgetIxs(rpc: SolanaRpc): Promise<Instruction[]> {
-  return [setComputeUnitLimitIx(BUY_PACK_COMPUTE_UNITS), setComputeUnitPriceIx(await priorityFee(rpc))];
+/** The two instructions a transaction starts with: the unit limit, then the price bid for the accounts it writes. */
+export async function budgetIxs(rpc: SolanaRpc, units: number, instructions: readonly Instruction[]): Promise<Instruction[]> {
+  return [setComputeUnitLimitIx(units), setComputeUnitPriceIx(await priorityFee(rpc, writableAccounts(instructions)))];
+}
+
+export const purchaseBudgetIxs = (rpc: SolanaRpc, instructions: readonly Instruction[]): Promise<Instruction[]> => budgetIxs(rpc, BUY_PACK_COMPUTE_UNITS, instructions);
+
+/** `send` with an explicit unit limit and a priority fee in front. */
+export async function sendBudgeted(rpc: SolanaRpc, signer: TransactionSendingSigner, instructions: Instruction[], units: number): Promise<Sent> {
+  return send(rpc, signer, [...(await budgetIxs(rpc, units, instructions)), ...instructions]);
 }

@@ -1,14 +1,18 @@
 //! wave_duel: trustless Wave Rush escrows for Beach Bingo, in two shapes.
 //!
 //! **Room (1v1).** The host opens a room with a stake and a commitment (SHA-256 of a secret
-//! seed). A guest joins with the same stake; at that moment the program fixes the round's entropy
-//! from the guest's key and the latest slot hash, which nobody knew when the host committed.
-//! Anyone may then settle by revealing the seed: the program checks it against the commitment,
-//! replays the 30-ball round exactly as the players' own screens did (`bingo.rs`), and pays the
-//! winner, the pot split on a tie. A host who will not reveal loses the pot to the guest after a
-//! timeout.
+//! seed). A guest joins with the same stake and a commitment to a secret seed of its own, naming
+//! the stake and the host's commitment it agreed to. The round is drawn from both seeds, so neither
+//! player, no validator and no RPC can know or steer it before both are revealed. Anyone holding
+//! the two seeds may settle: the program checks each against its commitment, replays the 30-ball
+//! round exactly as the players' own screens did (`bingo.rs`), and pays the winner, the pot split on
+//! a tie. A guest whose host will not reveal publishes its own seed (`reveal_guest`) and takes the
+//! pot after a timeout; a guest who never reveals loses the pot to the host after a longer one.
 //!
-//! **Hall (2..=8 players, 1..=4 cards each).** The host opens a hall with a stake per card, a
+//! **Hall (2..=8 players, 1..=4 cards each; `halls` feature, off by default).** A hall needs a
+//! source of randomness no player can steer (an oracle), which this version does not have, so the
+//! hall instructions are left out of the program unless it is built with `--features halls` for
+//! devnet and tests. The host opens a hall with a stake per card, a
 //! number of seats and a commitment, and buys its own cards. Players join in any order, each
 //! buying cards; the roster is the join order, the host first, and cards are numbered in that
 //! order (the host holds cards 0..h−1, the second player the next ones, and so on), which is how
@@ -36,6 +40,8 @@
 //! allows it (docs/PRODUCTION.md).
 #![allow(unexpected_cfgs)]
 #![allow(deprecated)]
+// The hall helpers stay compiled (and type-checked) without the feature that calls them.
+#![cfg_attr(not(feature = "halls"), allow(dead_code, unused_imports))]
 use anchor_lang::prelude::*;
 use anchor_lang::system_program::{transfer, Transfer};
 use anchor_lang::AccountsClose;
@@ -54,11 +60,14 @@ declare_id!("6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH");
 /// The room-code alphabet the game uses (no 0/O, 1/I/L).
 pub const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 pub const MIN_STAKE: u64 = 1_000_000; // 0.001 SOL
-pub const MAX_STAKE: u64 = 100_000_000_000; // 100 SOL
+pub const MAX_STAKE: u64 = 1_000_000_000; // 1 SOL: the launch ceiling (docs/PRODUCTION.md, phase A)
 pub const MAX_FEE_BPS: u16 = 1_000; // 10%
-/// A host who does not reveal within this many slots after the guest joined (room) or the hall
+/// A host who does not reveal within this many slots after the guest revealed (room) or the hall
 /// locked (hall) has forfeited: the room's pot goes to the guest, the hall's host deposit to the guests.
 pub const TIMEOUT_SLOTS: u64 = 3_000; // about 20 minutes at 400 ms
+/// A guest whose seed is not on chain this many slots after its join has forfeited the room to the
+/// host. Longer than the host's own limit: a guest who loses its connection has time to come back.
+pub const GUEST_TIMEOUT_SLOTS: u64 = 9_000; // about an hour at 400 ms
 pub const SLOT_HASHES_ID: Pubkey = pubkey!("SysvarS1otHashes111111111111111111111111111");
 pub const MEMO_ID: Pubkey = pubkey!("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 /// Seats in a hall: at least two players make a game; eight keeps settlement inside one
@@ -290,12 +299,13 @@ pub mod wave_duel {
         Ok(())
     }
 
-    /// The guest matches the stake; the round's entropy is fixed here, after the commitment.
-    pub fn join_room(ctx: Context<JoinRoom>) -> Result<()> {
+    /// The guest matches the stake and commits to a seed of its own. `stake` and `commitment` are the
+    /// terms the guest agreed to: a room's address depends only on the host and the code, so a host
+    /// can cancel and reopen it on other terms while the join is in flight, and the join must fail then.
+    pub fn join_room(ctx: Context<JoinRoom>, stake: u64, commitment: [u8; 32], guest_commitment: [u8; 32]) -> Result<()> {
         require!(!ctx.accounts.config.paused, DuelError::Paused);
         require!(ctx.accounts.room.is_sol(), DuelError::NotSolEscrow);
-        require!(ctx.accounts.room.state == RoomState::Open as u8, DuelError::NotOpen);
-        require_keys_neq!(ctx.accounts.guest.key(), ctx.accounts.room.host, DuelError::SameWallet);
+        ctx.accounts.room.check_join(ctx.accounts.guest.key(), stake, commitment, guest_commitment)?;
         let stake = ctx.accounts.room.stake;
         transfer(
             CpiContext::new(
@@ -304,7 +314,20 @@ pub mod wave_duel {
             ),
             stake,
         )?;
-        join(&mut ctx.accounts.room, ctx.accounts.guest.key(), &ctx.accounts.slot_hashes.to_account_info())
+        join(&mut ctx.accounts.room, ctx.accounts.guest.key(), guest_commitment)
+    }
+
+    /// Publish the guest's seed: the round's entropy is fixed on chain and the host's time to reveal
+    /// starts. Anyone holding the seed may send it, for a SOL or a token room. A settlement can carry
+    /// the seed itself, so this is needed only when the host will not play on.
+    pub fn reveal_guest(ctx: Context<RevealGuest>, guest_seed: [u8; 32]) -> Result<()> {
+        let room = &mut ctx.accounts.room;
+        require!(room.state == RoomState::Ready as u8, DuelError::NotReady);
+        require!(!room.guest_revealed(), DuelError::AlreadyRevealed);
+        room.entropy = room.entropy_from(&guest_seed)?;
+        room.revealed_slot = Clock::get()?.slot;
+        emit!(GuestRevealed { room: room.key(), guest: room.guest, guest_seed, entropy: room.entropy, revealed_slot: room.revealed_slot });
+        Ok(())
     }
 
     /// Before anyone joins, the host takes the stake back. `close` returns stake and rent together.
@@ -313,13 +336,14 @@ pub mod wave_duel {
         Ok(())
     }
 
-    /// Anyone reveals the host's seed; the program replays the round and pays.
-    pub fn settle(ctx: Context<Settle>, server_seed: [u8; 32]) -> Result<()> {
+    /// Anyone reveals the host's seed, and the guest's unless it is on chain already; the program
+    /// replays the round and pays.
+    pub fn settle(ctx: Context<Settle>, server_seed: [u8; 32], guest_seed: Option<[u8; 32]>) -> Result<()> {
         let room = &ctx.accounts.room;
         require!(room.is_sol(), DuelError::NotSolEscrow);
         require!(room.state == RoomState::Ready as u8, DuelError::NotReady);
         require!(hashv(&[&server_seed]).to_bytes() == room.commitment, DuelError::BadReveal);
-        let outcome = bingo::play(&server_seed, &room.entropy);
+        let outcome = bingo::play(&server_seed, &room.settled_entropy(guest_seed)?);
         let (pot, fee, prize) = split(room.stake, room.fee_bps)?;
         let (host_share, guest_share, dust) = room_shares(prize, outcome.host_won, outcome.guest_won);
         let room_info = ctx.accounts.room.to_account_info();
@@ -340,17 +364,19 @@ pub mod wave_duel {
         Ok(())
     }
 
-    /// The host went quiet after the guest joined: the guest takes the pot.
+    /// One side went quiet. With the guest's seed on chain the host had `TIMEOUT_SLOTS` to reveal and
+    /// the guest takes the pot; without it the guest had `GUEST_TIMEOUT_SLOTS` and the host does.
     pub fn claim_timeout(ctx: Context<Settle>) -> Result<()> {
         let room = &ctx.accounts.room;
         require!(room.is_sol(), DuelError::NotSolEscrow);
         require!(room.state == RoomState::Ready as u8, DuelError::NotReady);
-        require!(Clock::get()?.slot >= room.joined_slot + TIMEOUT_SLOTS, DuelError::TooEarly);
+        let to_guest = room.timed_out(Clock::get()?.slot)?;
         let (pot, fee, prize) = split(room.stake, room.fee_bps)?;
         let room_info = ctx.accounts.room.to_account_info();
-        pay(&room_info, &ctx.accounts.guest.to_account_info(), prize)?;
+        let winner = if to_guest { ctx.accounts.guest.to_account_info() } else { ctx.accounts.host.to_account_info() };
+        pay(&room_info, &winner, prize)?;
         pay(&room_info, &ctx.accounts.treasury.to_account_info(), fee)?;
-        emit!(RoomTimedOut { room: ctx.accounts.room.key(), guest: room.guest, pot, fee, mint: Pubkey::default() });
+        emit!(RoomTimedOut { room: ctx.accounts.room.key(), winner: winner.key(), pot, fee, mint: Pubkey::default() });
         Ok(())
     }
 
@@ -384,16 +410,15 @@ pub mod wave_duel {
         Ok(())
     }
 
-    /// The guest matches the stake from its token account; the round's entropy is fixed here.
-    pub fn join_room_token(ctx: Context<JoinRoomToken>) -> Result<()> {
+    /// `join_room` from the guest's token account.
+    pub fn join_room_token(ctx: Context<JoinRoomToken>, stake: u64, commitment: [u8; 32], guest_commitment: [u8; 32]) -> Result<()> {
         require!(!ctx.accounts.config.paused, DuelError::Paused);
         require!(ctx.accounts.mint_entry.enabled, DuelError::MintDisabled);
-        require!(ctx.accounts.room.state == RoomState::Open as u8, DuelError::NotOpen);
-        require_keys_neq!(ctx.accounts.guest.key(), ctx.accounts.room.host, DuelError::SameWallet);
+        ctx.accounts.room.check_join(ctx.accounts.guest.key(), stake, commitment, guest_commitment)?;
         let mint_info = ctx.accounts.mint.to_account_info();
         token::require_mint_live(&mint_info)?;
         deposit_tokens(&ctx.accounts.guest_ata.to_account_info(), &ctx.accounts.vault.to_account_info(), &ctx.accounts.guest.to_account_info(), &mint_info, &ctx.accounts.token_program, ctx.accounts.room.stake, ctx.accounts.mint.decimals)?;
-        join(&mut ctx.accounts.room, ctx.accounts.guest.key(), &ctx.accounts.slot_hashes.to_account_info())
+        join(&mut ctx.accounts.room, ctx.accounts.guest.key(), guest_commitment)
     }
 
     /// Before anyone joins, the host takes the stake back; the vault closes and the rent returns.
@@ -405,15 +430,15 @@ pub mod wave_duel {
         finish_room(&mut a.room, &a.host, &a.mint, &a.vault, &a.token_program, &a.host_ata, &a.host_ata, &a.treasury_ata, stake, [stake, 0], 0)
     }
 
-    /// Anyone reveals the host's seed; the program replays the round and pays in tokens. Recipients
+    /// Anyone reveals the seeds; the program replays the round and pays in tokens. Recipients
     /// that cannot be paid are credited (`claim_credit`); the vault and the room close once nothing
     /// is owed.
-    pub fn settle_token(ctx: Context<SettleToken>, server_seed: [u8; 32]) -> Result<()> {
+    pub fn settle_token(ctx: Context<SettleToken>, server_seed: [u8; 32], guest_seed: Option<[u8; 32]>) -> Result<()> {
         let room = &ctx.accounts.room;
         require!(room.state == RoomState::Ready as u8, DuelError::NotReady);
         require!(hashv(&[&server_seed]).to_bytes() == room.commitment, DuelError::BadReveal);
         token::require_mint_not_paused(&ctx.accounts.mint.to_account_info())?;
-        let outcome = bingo::play(&server_seed, &room.entropy);
+        let outcome = bingo::play(&server_seed, &room.settled_entropy(guest_seed)?);
         let (pot, fee, prize) = split(room.stake, room.fee_bps)?;
         let (host_share, guest_share, dust) = room_shares(prize, outcome.host_won, outcome.guest_won);
         emit!(RoomSettled {
@@ -431,16 +456,18 @@ pub mod wave_duel {
         finish_room(&mut a.room, &a.host, &a.mint, &a.vault, &a.token_program, &a.host_ata, &a.guest_ata, &a.treasury_ata, pot, [host_share, guest_share], fee + dust)
     }
 
-    /// The host went quiet after the guest joined: the guest takes the pot, in tokens.
+    /// `claim_timeout` in tokens.
     pub fn claim_timeout_token(ctx: Context<SettleToken>) -> Result<()> {
         let room = &ctx.accounts.room;
         require!(room.state == RoomState::Ready as u8, DuelError::NotReady);
-        require!(Clock::get()?.slot >= room.joined_slot + TIMEOUT_SLOTS, DuelError::TooEarly);
+        let to_guest = room.timed_out(Clock::get()?.slot)?;
         token::require_mint_not_paused(&ctx.accounts.mint.to_account_info())?;
         let (pot, fee, prize) = split(room.stake, room.fee_bps)?;
-        emit!(RoomTimedOut { room: room.key(), guest: room.guest, pot, fee, mint: room.mint });
+        let winner = if to_guest { room.guest } else { room.host };
+        emit!(RoomTimedOut { room: room.key(), winner, pot, fee, mint: room.mint });
+        let shares = if to_guest { [0, prize] } else { [prize, 0] };
         let a = &mut *ctx.accounts;
-        finish_room(&mut a.room, &a.host, &a.mint, &a.vault, &a.token_program, &a.host_ata, &a.guest_ata, &a.treasury_ata, pot, [0, prize], fee)
+        finish_room(&mut a.room, &a.host, &a.mint, &a.vault, &a.token_program, &a.host_ata, &a.guest_ata, &a.treasury_ata, pot, shares, fee)
     }
 
     /// Pay a credit left by a settlement, timeout or cancel: `index` 0 is the host, 1 the guest,
@@ -498,6 +525,7 @@ pub mod wave_duel {
 
     /// The host commits to a seed, names the table (stake per card, seats) and buys its own cards,
     /// which are cards 0..cards−1 of the round.
+    #[cfg(feature = "halls")]
     pub fn open_hall(
         ctx: Context<OpenHall>,
         code: [u8; 5],
@@ -526,6 +554,7 @@ pub mod wave_duel {
 
     /// Any other wallet buys cards while the hall is open: it is appended to the roster, so its
     /// cards are the next numbers. The join that fills the last seat also locks the hall.
+    #[cfg(feature = "halls")]
     pub fn join_hall(ctx: Context<JoinHall>, cards: u8) -> Result<()> {
         require!(!ctx.accounts.config.paused, DuelError::Paused);
         require!(ctx.accounts.hall.is_sol(), DuelError::NotSolEscrow);
@@ -551,8 +580,9 @@ pub mod wave_duel {
     /// harmless. (A host that also controls a guest wallet is the residual risk every public-beacon
     /// commit-reveal has; such a host is partly playing itself, and honest guests shrink the window
     /// by locking as soon as they are happy with the roster.) Mint-agnostic: SOL and token halls alike.
+    /// Allowed while paused: locking is how guests get out of a table whose host went quiet.
+    #[cfg(feature = "halls")]
     pub fn lock_hall(ctx: Context<LockHall>) -> Result<()> {
-        require!(!ctx.accounts.config.paused, DuelError::Paused);
         let hall = &ctx.accounts.hall;
         require!(hall.state == HallState::Open as u8, DuelError::HallNotOpen);
         require!(hall.player_count >= MIN_HALL_PLAYERS, DuelError::TooFewPlayers);
@@ -564,6 +594,7 @@ pub mod wave_duel {
 
     /// While the hall is open the host may call it off: every deposit goes back to its player
     /// (the roster as remaining accounts, in order) and `close` returns the rent to the host.
+    #[cfg(feature = "halls")]
     pub fn cancel_hall(ctx: Context<CancelHall>) -> Result<()> {
         let hall = &ctx.accounts.hall;
         require!(hall.is_sol(), DuelError::NotSolEscrow);
@@ -581,6 +612,7 @@ pub mod wave_duel {
     /// an equal share of the prize, each player receiving the sum of its cards' shares. The
     /// roster travels as remaining accounts in order; the treasury takes the fee and the dust
     /// (prize mod winning cards); `close` returns the rent to the host.
+    #[cfg(feature = "halls")]
     pub fn settle_hall(ctx: Context<SettleHall>, server_seed: [u8; 32]) -> Result<()> {
         let hall = &ctx.accounts.hall;
         require!(hall.is_sol(), DuelError::NotSolEscrow);
@@ -619,6 +651,7 @@ pub mod wave_duel {
     /// otherwise have a free re-roll of every round it dislikes (a refund-only timeout let it stay
     /// silent at no cost); the forfeit makes silence cost exactly what losing would. The dust of
     /// the split goes to the treasury.
+    #[cfg(feature = "halls")]
     pub fn claim_timeout_hall(ctx: Context<SettleHall>) -> Result<()> {
         let hall = &ctx.accounts.hall;
         require!(hall.is_sol(), DuelError::NotSolEscrow);
@@ -640,6 +673,7 @@ pub mod wave_duel {
 
     /// `open_hall` for a registered mint: the deposit is `cards × stake_per_card` base units, the
     /// vault the hall PDA's associated token account.
+    #[cfg(feature = "halls")]
     pub fn open_hall_token(
         ctx: Context<OpenHallToken>,
         code: [u8; 5],
@@ -674,6 +708,7 @@ pub mod wave_duel {
     }
 
     /// `join_hall` for a token hall: the deposit comes from the player's token account.
+    #[cfg(feature = "halls")]
     pub fn join_hall_token(ctx: Context<JoinHallToken>, cards: u8) -> Result<()> {
         require!(!ctx.accounts.config.paused, DuelError::Paused);
         require!(ctx.accounts.mint_entry.enabled, DuelError::MintDisabled);
@@ -688,6 +723,7 @@ pub mod wave_duel {
 
     /// The host calls off an open token hall: every deposit goes back (the roster's token
     /// accounts as remaining accounts, in order); what cannot be paid is credited.
+    #[cfg(feature = "halls")]
     pub fn cancel_hall_token<'info>(ctx: Context<'info, CancelHallToken<'info>>) -> Result<()> {
         require!(ctx.accounts.hall.state == HallState::Open as u8, DuelError::HallNotOpen);
         token::require_mint_not_paused(&ctx.accounts.mint.to_account_info())?;
@@ -706,6 +742,7 @@ pub mod wave_duel {
     /// `settle_hall` for a token hall. Remaining accounts: one token account per roster entry, in
     /// roster order, each writable and owned by that player (its associated token account unless
     /// the player prefers another). Winners that cannot be paid are credited (`claim_credit_hall`).
+    #[cfg(feature = "halls")]
     pub fn settle_hall_token<'info>(ctx: Context<'info, SettleHallToken<'info>>, server_seed: [u8; 32]) -> Result<()> {
         let hall = &ctx.accounts.hall;
         require!(hall.state == HallState::Locked as u8, DuelError::HallNotLocked);
@@ -734,6 +771,7 @@ pub mod wave_duel {
     }
 
     /// `claim_timeout_hall` for a token hall: the same forfeit, in tokens.
+    #[cfg(feature = "halls")]
     pub fn claim_timeout_hall_token<'info>(ctx: Context<'info, SettleHallToken<'info>>) -> Result<()> {
         let hall = &ctx.accounts.hall;
         require!(hall.state == HallState::Locked as u8, DuelError::HallNotLocked);
@@ -747,6 +785,7 @@ pub mod wave_duel {
     }
 
     /// `claim_credit` for a hall: `index` is the roster position (0 the host), or `TREASURY_CREDIT`.
+    #[cfg(feature = "halls")]
     pub fn claim_credit_hall(ctx: Context<ClaimCreditHall>, index: u8) -> Result<()> {
         require!(ctx.accounts.hall.state == HallState::Settled as u8, DuelError::NotSettled);
         token::require_mint_not_paused(&ctx.accounts.mint.to_account_info())?;
@@ -783,6 +822,7 @@ pub mod wave_duel {
     }
 
     /// `prove_seeker_room` for a hall (the host, while the hall is open).
+    #[cfg(feature = "halls")]
     pub fn prove_seeker_hall(ctx: Context<ProveSeekerHall>) -> Result<()> {
         require!(ctx.accounts.hall.state == HallState::Open as u8, DuelError::HallNotOpen);
         let fee = seeker_fee(&ctx.accounts.config, ctx.accounts.hall.mint, ctx.accounts.mint_entry.as_deref())?;
@@ -799,13 +839,16 @@ pub mod wave_duel {
     /// Buy coin pack `pack` (0..4) for SOL at `sol_pack_prices[pack]`, less the Seeker discount
     /// when the buyer passes its Seeker Genesis Token (both optional accounts, or neither). The
     /// price goes to the treasury; the buyer's `Buyer` PDA records the running totals. No refunds.
-    pub fn buy_pack(ctx: Context<BuyPack>, pack: u8) -> Result<()> {
+    /// `max_price` and `min_coins` are what the buyer was shown: a repricing that lands first fails
+    /// the purchase instead of charging another price.
+    pub fn buy_pack(ctx: Context<BuyPack>, pack: u8, max_price: u64, min_coins: u32) -> Result<()> {
         let config = &ctx.accounts.config;
         require!(!config.paused, DuelError::Paused);
         let (price, coins) = pack_terms(config, config.sol_pack_prices, pack)?;
-        let seeker = seeker_buyer(config, ctx.accounts.sgt_token_account.as_ref(), ctx.accounts.sgt_mint.as_ref(), &ctx.accounts.wallet.key())?;
+        let seeker = seeker_buyer(config, ctx.accounts.sgt_token_account.as_deref(), ctx.accounts.sgt_mint.as_deref(), &ctx.accounts.wallet.key())?;
         let discount_bps = if seeker { config.seeker_discount_bps } else { 0 };
         let paid = discounted(price, discount_bps)?;
+        require!(paid <= max_price && coins >= min_coins, DuelError::PackTermsChanged);
         transfer(
             CpiContext::new(
                 ctx.accounts.system_program.key(),
@@ -820,16 +863,17 @@ pub mod wave_duel {
 
     /// `buy_pack` paid in a registered mint: `pack_prices[pack]` less the mint's discount and the
     /// Seeker discount, by `transfer_checked` to the registered treasury account.
-    pub fn buy_pack_token(ctx: Context<BuyPackToken>, pack: u8) -> Result<()> {
+    pub fn buy_pack_token(ctx: Context<BuyPackToken>, pack: u8, max_price: u64, min_coins: u32) -> Result<()> {
         let config = &ctx.accounts.config;
         let entry = &ctx.accounts.mint_entry;
         require!(!config.paused, DuelError::Paused);
         require!(entry.enabled, DuelError::MintDisabled);
         let (price, coins) = pack_terms(config, entry.pack_prices, pack)?;
-        let seeker = seeker_buyer(config, ctx.accounts.sgt_token_account.as_ref(), ctx.accounts.sgt_mint.as_ref(), &ctx.accounts.wallet.key())?;
+        let seeker = seeker_buyer(config, ctx.accounts.sgt_token_account.as_deref(), ctx.accounts.sgt_mint.as_deref(), &ctx.accounts.wallet.key())?;
         // The mint's discount (SKR's deal) is for linked Seekers: it needs the proof, as the Seeker discount does.
         let discount_bps = if seeker { entry.discount_bps + config.seeker_discount_bps } else { 0 };
         let paid = discounted(price, discount_bps)?;
+        require!(paid <= max_price && coins >= min_coins, DuelError::PackTermsChanged);
         let mint_info = ctx.accounts.mint.to_account_info();
         token::require_mint_live(&mint_info)?;
         deposit_tokens(&ctx.accounts.wallet_ata.to_account_info(), &ctx.accounts.treasury_ata.to_account_info(), &ctx.accounts.wallet.to_account_info(), &mint_info, &ctx.accounts.token_program, paid, ctx.accounts.mint.decimals)?;
@@ -874,16 +918,13 @@ fn room_shares(prize: u64, host_won: bool, guest_won: bool) -> (u64, u64, u64) {
     }
 }
 
-/// The guest's join: entropy from its key and the newest slot hash.
-fn join(room: &mut Account<Room>, guest: Pubkey, slot_hashes: &AccountInfo) -> Result<()> {
-    let slot_hash = latest_slot_hash(slot_hashes)?;
-    let entropy = hashv(&[guest.as_ref(), &slot_hash]).to_bytes();
-    let joined_slot = Clock::get()?.slot;
+/// The guest's join: its key and its commitment. The entropy waits for the guest's seed.
+fn join(room: &mut Account<Room>, guest: Pubkey, guest_commitment: [u8; 32]) -> Result<()> {
     room.guest = guest;
-    room.joined_slot = joined_slot;
-    room.entropy = entropy;
+    room.guest_commitment = guest_commitment;
+    room.joined_slot = Clock::get()?.slot;
     room.state = RoomState::Ready as u8;
-    emit!(RoomJoined { room: room.key(), guest, entropy, joined_slot });
+    emit!(RoomJoined { room: room.key(), guest, guest_commitment, joined_slot: room.joined_slot });
     Ok(())
 }
 
@@ -1273,6 +1314,7 @@ pub struct Room {
     pub state: u8,
     pub created_slot: u64,
     pub joined_slot: u64,
+    /// Client seed of the round (as lowercase hex): zero until the guest's seed is on chain.
     pub entropy: [u8; 32],
     pub bump: u8,
     /// Snapshot at open: the fee, the treasury, the mint (`Pubkey::default()` = SOL) and its program.
@@ -1285,6 +1327,10 @@ pub struct Room {
     /// Token payouts not yet delivered: host, guest.
     pub credits: [u64; 2],
     pub treasury_credit: u64,
+    /// SHA-256 of the guest's secret seed, given with its join.
+    pub guest_commitment: [u8; 32],
+    /// When `reveal_guest` landed; zero until then.
+    pub revealed_slot: u64,
 }
 
 impl Room {
@@ -1310,7 +1356,46 @@ impl Room {
         self.seeker = false;
         self.credits = [0; 2];
         self.treasury_credit = 0;
+        self.guest_commitment = [0; 32];
+        self.revealed_slot = 0;
         Ok(())
+    }
+
+    /// May `guest` join on these terms? The host's stake and commitment must be the ones it signed for.
+    fn check_join(&self, guest: Pubkey, stake: u64, commitment: [u8; 32], guest_commitment: [u8; 32]) -> Result<()> {
+        require!(self.state == RoomState::Open as u8, DuelError::NotOpen);
+        require_keys_neq!(guest, self.host, DuelError::SameWallet);
+        require!(self.stake == stake && self.commitment == commitment, DuelError::TermsChanged);
+        // A guest that repeats the host's commitment could never reveal; an empty one is a client's mistake.
+        require!(guest_commitment != self.commitment && guest_commitment != [0; 32], DuelError::BadCommitment);
+        Ok(())
+    }
+
+    pub fn guest_revealed(&self) -> bool {
+        self.revealed_slot > 0
+    }
+
+    /// The round's entropy, `sha256(host commitment ‖ guest seed)`, once the seed matches its commitment.
+    /// Not the guest's commitment itself, which is public before the reveal.
+    fn entropy_from(&self, guest_seed: &[u8; 32]) -> Result<[u8; 32]> {
+        require!(hashv(&[guest_seed]).to_bytes() == self.guest_commitment, DuelError::BadGuestReveal);
+        Ok(hashv(&[&self.commitment, guest_seed]).to_bytes())
+    }
+
+    /// The entropy to settle with: the one on chain, or the one the settler's guest seed gives.
+    fn settled_entropy(&self, guest_seed: Option<[u8; 32]>) -> Result<[u8; 32]> {
+        if self.guest_revealed() {
+            return Ok(self.entropy);
+        }
+        self.entropy_from(&guest_seed.ok_or(DuelError::GuestSeedMissing)?)
+    }
+
+    /// Who takes the pot of a room somebody left: `true` the guest, `false` the host.
+    fn timed_out(&self, slot: u64) -> Result<bool> {
+        let revealed = self.guest_revealed();
+        let deadline = if revealed { self.revealed_slot + TIMEOUT_SLOTS } else { self.joined_slot + GUEST_TIMEOUT_SLOTS };
+        require!(slot >= deadline, DuelError::TooEarly);
+        Ok(revealed)
     }
 }
 
@@ -1450,13 +1535,13 @@ pub struct TransferAdmin<'info> {
 #[derive(Accounts)]
 pub struct RegisterMint<'info> {
     #[account(seeds = [b"config"], bump = config.bump, has_one = admin)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(mut)]
     pub admin: Signer<'info>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(init, payer = admin, space = 8 + MintEntry::INIT_SPACE, seeds = [b"mint", mint.key().as_ref()], bump)]
-    pub mint_entry: Account<'info, MintEntry>,
+    pub mint_entry: Box<Account<'info, MintEntry>>,
     /// The treasury's associated token account for the mint, which must already exist.
     #[account(
         token::mint = mint,
@@ -1464,7 +1549,7 @@ pub struct RegisterMint<'info> {
         token::token_program = token_program,
         address = get_associated_token_address_with_program_id(&config.treasury, &mint.key(), &token_program.key()) @ DuelError::BadTreasuryAccount,
     )]
-    pub treasury_ata: InterfaceAccount<'info, TokenAccount>,
+    pub treasury_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
 }
@@ -1498,10 +1583,15 @@ pub struct JoinRoom<'info> {
     pub room: Account<'info, Room>,
     #[account(mut)]
     pub guest: Signer<'info>,
-    /// CHECK: the SlotHashes sysvar, by address.
-    #[account(address = SLOT_HASHES_ID)]
-    pub slot_hashes: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
+}
+
+/// Publishing the guest's seed is permissionless: the seed itself is the proof.
+#[derive(Accounts)]
+pub struct RevealGuest<'info> {
+    #[account(mut, seeds = [b"room", room.host.as_ref(), &room.code], bump = room.bump)]
+    pub room: Account<'info, Room>,
+    pub payer: Signer<'info>,
 }
 
 #[derive(Accounts)]
@@ -1543,18 +1633,18 @@ pub struct Settle<'info> {
 #[instruction(code: [u8; 5])]
 pub struct OpenRoomToken<'info> {
     #[account(seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(seeds = [b"mint", mint.key().as_ref()], bump = mint_entry.bump, has_one = mint, has_one = token_program)]
-    pub mint_entry: Account<'info, MintEntry>,
+    pub mint_entry: Box<Account<'info, MintEntry>>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(init, payer = host, space = 8 + Room::INIT_SPACE, seeds = [b"room", host.key().as_ref(), &code], bump)]
-    pub room: Account<'info, Room>,
+    pub room: Box<Account<'info, Room>>,
     /// CHECK: the room's associated token account for the mint; created here and checked by address.
     #[account(mut)]
     pub vault: UncheckedAccount<'info>,
     #[account(mut, token::mint = mint, token::authority = host, token::token_program = token_program)]
-    pub host_ata: InterfaceAccount<'info, TokenAccount>,
+    pub host_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut)]
     pub host: Signer<'info>,
     pub token_program: Interface<'info, TokenInterface>,
@@ -1565,35 +1655,32 @@ pub struct OpenRoomToken<'info> {
 #[derive(Accounts)]
 pub struct JoinRoomToken<'info> {
     #[account(seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(seeds = [b"mint", mint.key().as_ref()], bump = mint_entry.bump, has_one = mint)]
-    pub mint_entry: Account<'info, MintEntry>,
+    pub mint_entry: Box<Account<'info, MintEntry>>,
     #[account(mut, seeds = [b"room", room.host.as_ref(), &room.code], bump = room.bump, has_one = mint @ DuelError::MintMismatch, has_one = token_program @ DuelError::BadTokenProgram)]
-    pub room: Account<'info, Room>,
+    pub room: Box<Account<'info, Room>>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = room, associated_token::token_program = token_program)]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
+    pub vault: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, token::mint = mint, token::authority = guest, token::token_program = token_program)]
-    pub guest_ata: InterfaceAccount<'info, TokenAccount>,
+    pub guest_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut)]
     pub guest: Signer<'info>,
-    /// CHECK: the SlotHashes sysvar, by address.
-    #[account(address = SLOT_HASHES_ID)]
-    pub slot_hashes: UncheckedAccount<'info>,
     pub token_program: Interface<'info, TokenInterface>,
 }
 
 #[derive(Accounts)]
 pub struct CancelRoomToken<'info> {
     #[account(mut, has_one = host, seeds = [b"room", room.host.as_ref(), &room.code], bump = room.bump, has_one = mint @ DuelError::MintMismatch, has_one = token_program @ DuelError::BadTokenProgram)]
-    pub room: Account<'info, Room>,
+    pub room: Box<Account<'info, Room>>,
     #[account(mut)]
     pub host: Signer<'info>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = room, associated_token::token_program = token_program)]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
+    pub vault: Box<InterfaceAccount<'info, TokenAccount>>,
     /// CHECK: the host's token account for the mint, paid or credited (checked in `token::distribute`).
     #[account(mut)]
     pub host_ata: UncheckedAccount<'info>,
@@ -1608,14 +1695,14 @@ pub struct CancelRoomToken<'info> {
 #[derive(Accounts)]
 pub struct SettleToken<'info> {
     #[account(mut, has_one = host, seeds = [b"room", room.host.as_ref(), &room.code], bump = room.bump, has_one = mint @ DuelError::MintMismatch, has_one = token_program @ DuelError::BadTokenProgram)]
-    pub room: Account<'info, Room>,
+    pub room: Box<Account<'info, Room>>,
     /// CHECK: matched to the room by has_one; receives the rent when the room closes.
     #[account(mut)]
     pub host: UncheckedAccount<'info>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = room, associated_token::token_program = token_program)]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
+    pub vault: Box<InterfaceAccount<'info, TokenAccount>>,
     /// CHECK: the host's token account (its ATA, or any it owns for the mint); paid or credited.
     #[account(mut)]
     pub host_ata: UncheckedAccount<'info>,
@@ -1632,14 +1719,14 @@ pub struct SettleToken<'info> {
 #[derive(Accounts)]
 pub struct ClaimCredit<'info> {
     #[account(mut, has_one = host, seeds = [b"room", room.host.as_ref(), &room.code], bump = room.bump, has_one = mint @ DuelError::MintMismatch, has_one = token_program @ DuelError::BadTokenProgram)]
-    pub room: Account<'info, Room>,
+    pub room: Box<Account<'info, Room>>,
     /// CHECK: matched to the room by has_one; receives the rent when the room closes.
     #[account(mut)]
     pub host: UncheckedAccount<'info>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = room, associated_token::token_program = token_program)]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
+    pub vault: Box<InterfaceAccount<'info, TokenAccount>>,
     /// CHECK: a token account of the creditor for the mint (checked in `token::pay_credit`).
     #[account(mut)]
     pub destination: UncheckedAccount<'info>,
@@ -1656,9 +1743,9 @@ pub struct ClaimCredit<'info> {
 #[derive(Accounts)]
 pub struct ProveSeekerRoom<'info> {
     #[account(seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(mut, has_one = host, seeds = [b"room", room.host.as_ref(), &room.code], bump = room.bump)]
-    pub room: Account<'info, Room>,
+    pub room: Box<Account<'info, Room>>,
     pub host: Signer<'info>,
     /// The room's mint entry (its Seeker fee tier); omitted (the program id in its place) for SOL.
     pub mint_entry: Option<Account<'info, MintEntry>>,
@@ -1744,18 +1831,18 @@ pub struct SettleHall<'info> {
 #[instruction(code: [u8; 5])]
 pub struct OpenHallToken<'info> {
     #[account(seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(seeds = [b"mint", mint.key().as_ref()], bump = mint_entry.bump, has_one = mint, has_one = token_program)]
-    pub mint_entry: Account<'info, MintEntry>,
+    pub mint_entry: Box<Account<'info, MintEntry>>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(init, payer = host, space = 8 + Hall::INIT_SPACE, seeds = [b"hall", host.key().as_ref(), &code], bump)]
     pub hall: Box<Account<'info, Hall>>,
     /// CHECK: the hall's associated token account for the mint; created here and checked by address.
     #[account(mut)]
     pub vault: UncheckedAccount<'info>,
     #[account(mut, token::mint = mint, token::authority = host, token::token_program = token_program)]
-    pub host_ata: InterfaceAccount<'info, TokenAccount>,
+    pub host_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut)]
     pub host: Signer<'info>,
     pub token_program: Interface<'info, TokenInterface>,
@@ -1766,17 +1853,17 @@ pub struct OpenHallToken<'info> {
 #[derive(Accounts)]
 pub struct JoinHallToken<'info> {
     #[account(seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(seeds = [b"mint", mint.key().as_ref()], bump = mint_entry.bump, has_one = mint)]
-    pub mint_entry: Account<'info, MintEntry>,
+    pub mint_entry: Box<Account<'info, MintEntry>>,
     #[account(mut, seeds = [b"hall", hall.host.as_ref(), &hall.code], bump = hall.bump, has_one = mint @ DuelError::MintMismatch, has_one = token_program @ DuelError::BadTokenProgram)]
     pub hall: Box<Account<'info, Hall>>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = hall, associated_token::token_program = token_program)]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
+    pub vault: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut, token::mint = mint, token::authority = player, token::token_program = token_program)]
-    pub player_ata: InterfaceAccount<'info, TokenAccount>,
+    pub player_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(mut)]
     pub player: Signer<'info>,
     /// CHECK: the SlotHashes sysvar, by address; read when this join fills the hall.
@@ -1793,9 +1880,9 @@ pub struct CancelHallToken<'info> {
     #[account(mut)]
     pub host: Signer<'info>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = hall, associated_token::token_program = token_program)]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
+    pub vault: Box<InterfaceAccount<'info, TokenAccount>>,
     /// CHECK: the treasury's associated token account, for any residue.
     #[account(mut)]
     pub treasury_ata: UncheckedAccount<'info>,
@@ -1812,9 +1899,9 @@ pub struct SettleHallToken<'info> {
     #[account(mut)]
     pub host: UncheckedAccount<'info>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = hall, associated_token::token_program = token_program)]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
+    pub vault: Box<InterfaceAccount<'info, TokenAccount>>,
     /// CHECK: the snapshotted treasury's associated token account; paid or credited.
     #[account(mut)]
     pub treasury_ata: UncheckedAccount<'info>,
@@ -1830,9 +1917,9 @@ pub struct ClaimCreditHall<'info> {
     #[account(mut)]
     pub host: UncheckedAccount<'info>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(mut, associated_token::mint = mint, associated_token::authority = hall, associated_token::token_program = token_program)]
-    pub vault: InterfaceAccount<'info, TokenAccount>,
+    pub vault: Box<InterfaceAccount<'info, TokenAccount>>,
     /// CHECK: a token account of the creditor for the mint (checked in `token::pay_credit`).
     #[account(mut)]
     pub destination: UncheckedAccount<'info>,
@@ -1849,7 +1936,7 @@ pub struct ClaimCreditHall<'info> {
 #[derive(Accounts)]
 pub struct ProveSeekerHall<'info> {
     #[account(seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(mut, has_one = host, seeds = [b"hall", hall.host.as_ref(), &hall.code], bump = hall.bump)]
     pub hall: Box<Account<'info, Hall>>,
     pub host: Signer<'info>,
@@ -1864,9 +1951,9 @@ pub struct ProveSeekerHall<'info> {
 #[derive(Accounts)]
 pub struct BuyPack<'info> {
     #[account(seeds = [b"config"], bump = config.bump, has_one = treasury)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(init_if_needed, payer = wallet, space = 8 + Buyer::INIT_SPACE, seeds = [b"buyer", wallet.key().as_ref()], bump)]
-    pub buyer: Account<'info, Buyer>,
+    pub buyer: Box<Account<'info, Buyer>>,
     #[account(mut)]
     pub wallet: Signer<'info>,
     /// CHECK: the config's treasury, by has_one.
@@ -1874,24 +1961,24 @@ pub struct BuyPack<'info> {
     pub treasury: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
     /// The buyer's Seeker Genesis Token account, with its mint, for the Seeker discount; both or neither.
-    pub sgt_token_account: Option<InterfaceAccount<'info, TokenAccount>>,
-    pub sgt_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub sgt_token_account: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub sgt_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
 }
 
 #[derive(Accounts)]
 pub struct BuyPackToken<'info> {
     #[account(seeds = [b"config"], bump = config.bump)]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(seeds = [b"mint", mint.key().as_ref()], bump = mint_entry.bump, has_one = mint, has_one = token_program)]
-    pub mint_entry: Account<'info, MintEntry>,
+    pub mint_entry: Box<Account<'info, MintEntry>>,
     #[account(mint::token_program = token_program)]
-    pub mint: InterfaceAccount<'info, Mint>,
+    pub mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(init_if_needed, payer = wallet, space = 8 + Buyer::INIT_SPACE, seeds = [b"buyer", wallet.key().as_ref()], bump)]
-    pub buyer: Account<'info, Buyer>,
+    pub buyer: Box<Account<'info, Buyer>>,
     #[account(mut)]
     pub wallet: Signer<'info>,
     #[account(mut, token::mint = mint, token::authority = wallet, token::token_program = token_program)]
-    pub wallet_ata: InterfaceAccount<'info, TokenAccount>,
+    pub wallet_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     /// The treasury's associated token account for the mint, derived from the config's treasury at
     /// the time of purchase, so `set_config` moving the treasury moves token revenue with it (the
     /// entry's `treasury_ata` is a record of registration, not the destination).
@@ -1901,12 +1988,12 @@ pub struct BuyPackToken<'info> {
         token::token_program = token_program,
         constraint = treasury_ata.key() == get_associated_token_address_with_program_id(&config.treasury, &mint.key(), &token_program.key()) @ DuelError::TreasuryMismatch,
     )]
-    pub treasury_ata: InterfaceAccount<'info, TokenAccount>,
+    pub treasury_ata: Box<InterfaceAccount<'info, TokenAccount>>,
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
     /// The buyer's Seeker Genesis Token account, with its mint, for the Seeker discount; both or neither.
-    pub sgt_token_account: Option<InterfaceAccount<'info, TokenAccount>>,
-    pub sgt_mint: Option<InterfaceAccount<'info, Mint>>,
+    pub sgt_token_account: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    pub sgt_mint: Option<Box<InterfaceAccount<'info, Mint>>>,
 }
 
 /* ---------- Events ---------- */
@@ -1924,8 +2011,17 @@ pub struct RoomOpened {
 pub struct RoomJoined {
     pub room: Pubkey,
     pub guest: Pubkey,
-    pub entropy: [u8; 32],
+    pub guest_commitment: [u8; 32],
     pub joined_slot: u64,
+}
+
+#[event]
+pub struct GuestRevealed {
+    pub room: Pubkey,
+    pub guest: Pubkey,
+    pub guest_seed: [u8; 32],
+    pub entropy: [u8; 32],
+    pub revealed_slot: u64,
 }
 
 #[event]
@@ -1946,7 +2042,8 @@ pub struct RoomSettled {
 #[event]
 pub struct RoomTimedOut {
     pub room: Pubkey,
-    pub guest: Pubkey,
+    /// Who took the pot: the guest when the host never revealed, the host when the guest never did.
+    pub winner: Pubkey,
     pub pot: u64,
     pub fee: u64,
     pub mint: Pubkey,
@@ -2173,4 +2270,16 @@ pub enum DuelError {
     BadConfig,
     #[msg("the config already has the current layout")]
     AlreadyMigrated,
+    #[msg("the room's stake or commitment is not the one the guest agreed to")]
+    TermsChanged,
+    #[msg("the guest's commitment cannot be used")]
+    BadCommitment,
+    #[msg("the guest's seed does not match its commitment")]
+    BadGuestReveal,
+    #[msg("the guest's seed is on chain already")]
+    AlreadyRevealed,
+    #[msg("the guest's seed is needed to settle this round")]
+    GuestSeedMissing,
+    #[msg("the pack's price or size changed since the buyer saw it")]
+    PackTermsChanged,
 }

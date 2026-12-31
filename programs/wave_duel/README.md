@@ -1,5 +1,9 @@
 # wave_duel
 
+> Rooms changed on 2026-12-31: both players commit a seed and the slot hash is no longer used; halls are
+> behind the `halls` build feature and not in the mainnet build. docs/ESCROW.md is the current protocol,
+> docs/SECURITY-REVIEW.md says why. Build both with `./build.sh`.
+
 Trustless Wave Rush escrows for Beach Bingo, as an Anchor 1.2 program (`6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH`).
 The host commits to a seed, players stake SOL or a registered token into a PDA, and anyone can
 settle by revealing the seed: the program replays the 30-ball round with the engine's own RNG
@@ -13,10 +17,10 @@ Two shapes share the program, the config and the registry:
 | Account | `Room`, PDA `["room", host, code]` | `Hall`, PDA `["hall", host, code]` |
 | Stake | one stake, one card each | `stake_per_card`, 1..=4 cards per player |
 | Roster | host card 0, guest card 1 | join order, host first; card numbers follow it |
-| Entropy fixed | when the guest joins: `sha256(guest ‖ newest slot hash)` | when a guest locks (or the join that fills the hall): `sha256(players ‖ card counts ‖ newest slot hash)` |
+| Entropy fixed | when the guest reveals: `sha256(host commitment ‖ guest seed)` | when a guest locks (or the join that fills the hall): `sha256(players ‖ card counts ‖ newest slot hash)` |
 | Result | first card full wins; both on one ball split | every card full on the first winning ball takes `prize / winning_cards`; players are paid the sum of their cards' shares |
 | Fee | `pot × fee_bps / 10000` to the treasury | the same, plus the split's dust |
-| Host silent after `TIMEOUT_SLOTS` (3,000) | guest takes the prize | guests get their deposits back and split the host's deposit pro rata to their cards; no fee |
+| Host silent `TIMEOUT_SLOTS` (3,000) after the guest's seed is out | guest takes the prize (and the host takes it when the guest never reveals, 9,000 slots after the join) | guests get their deposits back and split the host's deposit pro rata to their cards; no fee |
 | Cancel | host, before a guest joins | host, while open: every deposit refunded |
 
 Every round **snapshots** its fee, treasury, mint and token program when it opens (`fee_bps`,
@@ -25,7 +29,7 @@ read the snapshot, never the live config. An admin change can never move money i
 already running (and the SOL `settle*` / `claim_timeout*` accounts now check the treasury against
 the snapshot, `TreasuryMismatch` otherwise).
 
-Shared constants: `MIN_STAKE` 0.001 SOL, `MAX_STAKE` 100 SOL (per card in a hall) for SOL;
+Shared constants: `MIN_STAKE` 0.001 SOL, `MAX_STAKE` 1 SOL (per card in a hall) for SOL;
 per-mint bounds for tokens, with `MAX_MINT_STAKE = u64::MAX / 32` so that a 32-card pot fits a
 u64 at any decimals; `MAX_FEE_BPS` 1,000; `CODE_ALPHABET` (the game's room codes: no 0/O, 1/I/L).
 Overflow anywhere is `DuelError::Overflow`, never a panic.
@@ -49,10 +53,10 @@ Sizes include the 8-byte discriminator; field order is the layout the clients ha
   `max_stake`, `fee_bps`, `seeker_fee_bps` (≤ `fee_bps`), `enabled`, `flags { has_freeze_authority,
   permanent_delegate, transfer_fee_config_present, pausable, default_state_frozen, hook_program:
   Option<Pubkey> }`, `treasury_ata`, `pack_prices: [u64; 4]`, `discount_bps`, `bump`.
-- `Room` (290 bytes): `host`, `guest`, `stake`, `commitment`, `code`, `state` (Open 0 / Ready 1 /
+- `Room` (330 bytes): `host`, `guest`, `stake`, `commitment`, `code`, `state` (Open 0 / Ready 1 /
   Settled 2), `created_slot`, `joined_slot`, `entropy`, `bump`, then the snapshot `fee_bps`,
   `treasury`, `mint` (`Pubkey::default()` = SOL), `token_program`, `seeker: bool`,
-  `credits: [u64; 2]` (host, guest), `treasury_credit`.
+  `credits: [u64; 2]` (host, guest), `treasury_credit`, `guest_commitment`, `revealed_slot`.
 - `Hall` (574 bytes): `host`, `stake_per_card`, `max_players` (2..=8), `commitment`, `code`,
   `state` (Open 0 / Locked 1 / Settled 2), `players: [Pubkey; 8]`, `cards: [u8; 8]`,
   `player_count`, `cards_sold`, `entropy`, `locked_slot`, `created_slot`, `bump`, then the same
@@ -197,10 +201,10 @@ the HMAC pads computed once per round, and a card's completion ball read off the
 # (tests/vectors/rounds.json for rooms, tests/vectors/halls.json for halls).
 cd programs/wave_duel && cargo test --release
 
-# The deployable program (target/deploy/wave_duel.so, about 711 KB with the token paths; the
+# The deployable program (target/deploy/wave_duel.so, 636 KB; the
 # devnet program-data account holds 303,048 bytes, so the upgrade needs
 # `solana program extend 6fvQTYJPaP6cTKxoF2Sp2zbKWRkhd2kwEMksnYEJnxaH 450000` first).
-PATH=/root/.local/share/solana/install/active_release/bin:$PATH cargo build-sbf
+./build.sh
 
 # The clients against the .so in LiteSVM (skipped when the .so is missing): the 11 SOL tests and
 # the 15 token tests (registry and its refusals, USDC-like room and PYUSD-like halls to the base

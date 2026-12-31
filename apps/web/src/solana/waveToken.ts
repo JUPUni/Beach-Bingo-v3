@@ -28,7 +28,7 @@ import {
 } from '@solana/kit';
 import { ASSOCIATED_TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS } from '@solana-program/token-2022';
 import { sha256Hex } from '@beach-bingo/engine';
-import { configAddress, NO_KEY, PACKS, program, same, SLOT_HASHES, SYSTEM_PROGRAM, type RoomAccount, type SolanaRpc } from './waveDuel.ts';
+import { configAddress, joinData, NO_KEY, PACKS, program, same, settleData, SLOT_HASHES, SYSTEM_PROGRAM, type JoinTerms, type RoomAccount, type SolanaRpc } from './waveDuel.ts';
 import { KNOWN_MINTS } from './tokens.ts';
 import { hallAddress, setComputeUnitLimitIx, type HallAccount } from './waveHall.ts';
 
@@ -303,7 +303,7 @@ async function roomPda(host: Address, code: string): Promise<Address> {
   return pda;
 }
 
-export async function joinRoomTokenIx(guest: Address, room: RoomAccount): Promise<Instruction> {
+export async function joinRoomTokenIx(guest: Address, room: JoinTerms & Pick<RoomAccount, 'mint' | 'tokenProgram'>, guestSeedHex: string): Promise<Instruction> {
   const { mint, tokenProgram } = mintOf(room);
   return {
     programAddress: program(),
@@ -315,10 +315,9 @@ export async function joinRoomTokenIx(guest: Address, room: RoomAccount): Promis
       meta(await vaultAddress(room.address, mint, tokenProgram), AccountRole.WRITABLE),
       meta(await ataAddress(guest, mint, tokenProgram), AccountRole.WRITABLE),
       meta(guest, AccountRole.WRITABLE_SIGNER),
-      meta(SLOT_HASHES, AccountRole.READONLY),
       meta(tokenProgram, AccountRole.READONLY),
     ],
-    data: DISC.joinRoomToken,
+    data: joinData(DISC.joinRoomToken, room, guestSeedHex),
   };
 }
 
@@ -356,12 +355,8 @@ async function settleTokenAccounts(room: RoomAccount, settler: Address) {
 }
 
 /** Anyone reveals the seed; the program replays the round and pays in tokens (the snapshot's treasury takes the fee). */
-export async function settleTokenIx(room: RoomAccount, settler: Address, serverSeedHex: string): Promise<Instruction> {
-  const data = getStructEncoder([
-    ['d', fixEncoderSize(getBytesEncoder(), 8)],
-    ['seed', fixEncoderSize(getBytesEncoder(), 32)],
-  ]).encode({ d: DISC.settleToken, seed: hexBytes(serverSeedHex) });
-  return { programAddress: program(), accounts: await settleTokenAccounts(room, settler), data };
+export async function settleTokenIx(room: RoomAccount, settler: Address, serverSeedHex: string, guestSeedHex: string | null): Promise<Instruction> {
+  return { programAddress: program(), accounts: await settleTokenAccounts(room, settler), data: settleData(DISC.settleToken, serverSeedHex, guestSeedHex) };
 }
 
 export async function claimTimeoutTokenIx(room: RoomAccount, settler: Address): Promise<Instruction> {

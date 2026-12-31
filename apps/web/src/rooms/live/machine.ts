@@ -1,6 +1,7 @@
 import {
   commitSeed,
   createServerSeed,
+  duelEntropy,
   rooms,
   verifyCommitment,
   type RoomConfig,
@@ -66,15 +67,18 @@ export interface ChainSeat {
 
 /** What the escrow program's account says right now (read by the screen, not the machine). */
 export type ChainView =
-  /** A 1v1 room: the guest and the entropy once the guest joined. */
+  /** A 1v1 room: the guest and its commitment once it joined, the entropy once its seed is on chain. */
   | {
       kind: 'room';
       state: 'open' | 'ready' | 'closed';
       guest: string | null;
-      /** The round's client seed, fixed when the guest joined (hex). */
+      /** SHA-256 of the guest's secret seed (hex). */
+      guestCommitment: string | null;
+      /** The round's client seed (hex) when the guest published its seed; null while only the players hold it. */
       entropy: string | null;
       commitment: string;
       joinedSlot: bigint;
+      revealedSlot: bigint;
     }
   /** A hall: the seats in join order, the host first, and the entropy once a guest locked it. */
   | {
@@ -189,6 +193,12 @@ export class LiveRoomMachine {
   /** Guest: the host's room is staked and this build does not join staked rooms, so the stake was not kept. */
   stakeRefused = false;
   myWallet: string | null = null;
+  /**
+   * The guest's secret seed of a staked 1v1 room: this browser's own when it is the guest, the one the
+   * guest sent when it is the host, the one the start carried for anyone watching. Use `roundEntropy`,
+   * which checks it against the commitment on chain, before trusting it.
+   */
+  guestSeed: string | null = null;
   chain: ChainView | null = null;
   /** Signature of the settlement transaction, once somebody sent it from this screen. */
   settleTx: string | null = null;
@@ -339,10 +349,27 @@ export class LiveRoomMachine {
     return !rule ? 2 : rule.kind === 'sitAndGo' ? rule.players : rule.minPlayers;
   }
 
+  /** Host of a staked 1v1 room: the secret behind the commitment, for the record that outlives this tab. */
+  get hostSeed(): string | null {
+    return this.host ? this.serverSeed : null;
+  }
+
+  /**
+   * The client seed of a staked 1v1 round: what the chain holds once the guest's seed was published,
+   * else what the guest's seed gives, when it is the one the guest committed to on chain.
+   */
+  get roundEntropy(): string | null {
+    const chain = this.chain;
+    if (chain?.kind !== 'room' || chain.state !== 'ready') return null;
+    if (chain.entropy) return chain.entropy;
+    if (!this.guestSeed || !chain.guestCommitment || !verifyCommitment(this.guestSeed, chain.guestCommitment)) return null;
+    return duelEntropy(chain.commitment, this.guestSeed);
+  }
+
   get canStart(): boolean {
     if (!this.host || this.status !== 'lobby') return false;
     if (this.stake?.kind === 'hall') return this.chain?.kind === 'hall' && this.chain.state === 'locked' && !!this.chain.entropy && this.buildRoster().length >= HALL_PLAYERS.min;
-    if (this.stake) return this.chain?.kind === 'room' && this.chain.state === 'ready' && !!this.chain.entropy && this.buildRoster().length === 2;
+    if (this.stake) return this.chain?.kind === 'room' && this.chain.state === 'ready' && this.roundEntropy !== null && this.buildRoster().length === 2;
     return this.buildRoster().length >= this.minPlayers;
   }
 
@@ -378,12 +405,16 @@ export class LiveRoomMachine {
     if (!this.host || this.status !== 'lobby' || !this.config) return;
     const roster = this.buildRoster();
     if (this.stake) {
-      if (!this.canStart) return this.toast(this.isHall ? 'The table is not locked yet: a guest locks it once two players are seated' : 'The escrow is not ready: both deposits must be on chain', 'warn');
+      if (!this.canStart) return this.toast(this.isHall ? 'The table is not locked yet: a guest locks it once two players are seated' : "The escrow is not ready: both deposits must be on chain and your friend's app must have sent its half of the draw", 'warn');
     } else if (roster.length < this.minPlayers) {
       return this.toast(`Need ${this.minPlayers} players with cards`, 'warn');
     }
     const msg: LiveMessage = { t: 'start', round: this.round, serverSeed: this.serverSeed, startAt: Date.now() + START_LEAD_MS, roster };
-    if (this.stake && this.chain?.entropy) msg.entropy = this.chain.entropy;
+    if (this.stake?.kind === 'hall' && this.chain?.entropy) msg.entropy = this.chain.entropy;
+    if (this.stake?.kind === 'room') {
+      msg.entropy = this.roundEntropy!;
+      if (this.guestSeed) msg.guestSeed = this.guestSeed;
+    }
     this.broadcast(msg);
     this.applyStart(msg);
   }
@@ -402,13 +433,28 @@ export class LiveRoomMachine {
     this.emit();
   }
 
-  /** Guest: my deposit is on chain, so my seat is taken (with `cards` cards in a hall). */
-  seatTaken(wallet: string, cards = 1): void {
+  /** Guest: my deposit is on chain, so my seat is taken (with `cards` cards in a hall, with `guestSeed` my secret in a 1v1 room). */
+  seatTaken(wallet: string, cards = 1, guestSeed: string | null = null): void {
     const me = this.me;
     if (!me || !this.stake) return;
     this.takeSeat(me, wallet, cards);
+    if (guestSeed) this.guestSeed = guestSeed;
     this.broadcast(this.meMsg());
+    this.shareGuestSeed();
     this.emit();
+  }
+
+  /**
+   * Guest of a staked 1v1 room: hand the host my half of the draw, never before the chain shows my
+   * join under my own commitment, since a host that knew it earlier could still call the room off.
+   * Sent on every chain read until the round starts, so a lost message costs a few seconds.
+   */
+  private shareGuestSeed(): void {
+    const chain = this.chain;
+    if (this.host || this.status !== 'lobby' || !this.hostId || !this.guestSeed || this.stake?.kind !== 'room') return;
+    if (chain?.kind !== 'room' || chain.state !== 'ready' || chain.guest !== this.myWallet || !chain.guestCommitment) return;
+    if (!verifyCommitment(this.guestSeed, chain.guestCommitment)) return;
+    this.send({ t: 'seed', round: this.round, seed: this.guestSeed }, this.hostId);
   }
 
   /**
@@ -426,6 +472,7 @@ export class LiveRoomMachine {
       const bad = this.hallStartMismatch(this.lastStart, view);
       if (bad) return this.fail(bad);
     }
+    this.shareGuestSeed();
     this.emit();
   }
 
@@ -434,6 +481,7 @@ export class LiveRoomMachine {
     if (!this.host || !this.stake) return;
     this.stake = null;
     this.chain = null;
+    this.guestSeed = null;
     this.myWallet = null;
     this.myCards = 0;
     const me = this.me;
@@ -582,6 +630,16 @@ export class LiveRoomMachine {
         this.emit();
         return;
       }
+      case 'seed': {
+        // Only the guest the chain names may set it, and `roundEntropy` checks it against its commitment.
+        if (!this.host || this.status !== 'lobby' || msg.round !== this.round || this.stake?.kind !== 'room') return;
+        const guest = this.chain?.kind === 'room' ? this.chain : null;
+        if (!guest?.guestCommitment || !verifyCommitment(msg.seed, guest.guestCommitment)) return;
+        if (this.guestSeed === msg.seed) return;
+        this.guestSeed = msg.seed;
+        this.emit();
+        return;
+      }
       case 'start': {
         if (this.host || from !== this.hostId || !this.config || msg.round !== this.round) return;
         if (this.status === 'countdown' || this.status === 'drawing') return;
@@ -622,7 +680,10 @@ export class LiveRoomMachine {
     } else if (this.stake) {
       // A staked round is exactly the escrow's: host's card first, one card each, the escrow's entropy.
       if (!msg.entropy) return this.fail('The host started a staked round without the escrow entropy. Leaving.');
-      if (this.chain?.entropy && this.chain.entropy !== msg.entropy) return this.fail('The host started with an entropy that is not the one on chain. Leaving.');
+      // Watching: the start carries the guest's seed, checked below like my own.
+      if (msg.guestSeed && !this.guestSeed) this.guestSeed = msg.guestSeed;
+      const expected = this.roundEntropy ?? (this.guestSeed ? duelEntropy(this.commitment, this.guestSeed) : null);
+      if (expected !== msg.entropy) return this.fail('The host started with an entropy that is not the one both seeds give. Leaving.');
       if (msg.roster.length !== 2 || msg.roster[0]!.id !== this.hostId || msg.roster.some((e) => e.cards !== 1)) {
         return this.fail('The host started a staked round with a roster that is not the escrow pair. Leaving.');
       }
@@ -787,7 +848,7 @@ export class LiveRoomMachine {
           : me
             ? `won ${payout} of pool ${settlement.pool}`
             : 'watched',
-        ...(this.stake ? { stake: this.stake, entropy: this.chain?.entropy ?? undefined } : {}),
+        ...(this.stake ? { stake: this.stake, entropy: this.lastStart?.entropy } : {}),
       },
     });
   }
@@ -863,6 +924,7 @@ export class LiveRoomMachine {
     const seated = this.myWallet !== null;
     this.stake = null;
     this.chain = null;
+    this.guestSeed = null;
     this.myWallet = null;
     this.myCards = 0;
     const me = this.me;
@@ -886,6 +948,7 @@ export class LiveRoomMachine {
     // One escrow, one round: the next round starts unstaked until the host opens a new escrow.
     this.stake = null;
     this.chain = null;
+    this.guestSeed = null;
     this.settleTx = null;
     this.myWallet = null;
     for (const p of this.peers.values()) p.wallet = null;

@@ -1,4 +1,4 @@
-import { createClient, createSolanaRpc } from '@solana/kit';
+import { createClient, createDefaultRpcTransport, createSolanaRpcFromTransport, type Rpc, type SolanaRpcApi } from '@solana/kit';
 import { walletSigner } from '@solana/kit-plugin-wallet';
 import {
   createDefaultAuthorizationCache,
@@ -6,7 +6,8 @@ import {
   createDefaultWalletNotFoundHandler,
   registerMwa,
 } from '@solana-mobile/wallet-standard-mobile';
-import { CHAIN, RPC_URL } from './config.ts';
+import { CHAIN, RPC_URLS } from './config.ts';
+import { failover } from './rpcFailover.ts';
 
 /**
  * Wallet + RPC client (lazy-loaded with the wallet popup).
@@ -49,6 +50,6 @@ const storage = {
 
 export const walletClient = createClient().use(walletSigner({ chain: CHAIN, storage, storageKey: 'beach-bingo:wallet' }));
 
-export const rpc = createSolanaRpc(RPC_URL);
+export const rpc: Rpc<SolanaRpcApi> = createSolanaRpcFromTransport(failover(RPC_URLS.map((url) => createDefaultRpcTransport({ url }))));
 
 export type WalletClient = typeof walletClient;

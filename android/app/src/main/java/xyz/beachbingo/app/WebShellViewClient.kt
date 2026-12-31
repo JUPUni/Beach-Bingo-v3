@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -60,6 +61,20 @@ open class WebShellViewClient(
                 true
             }
         }
+    }
+
+    /**
+     * Android may kill the page's process to free memory, often while the wallet is in front. Without
+     * this the whole app dies with it; with it, the game starts again where its storage left it.
+     */
+    override fun onRenderProcessGone(
+        view: WebView,
+        detail: RenderProcessGoneDetail,
+    ): Boolean {
+        Log.w(TAG, "Page process gone (crashed: ${detail.didCrash()}); starting again")
+        // The activity takes the dead WebView out and destroys it on its way down (MainActivity's onDispose).
+        (context as? Activity)?.recreate()
+        return true
     }
 
     private fun handleIntentScheme(url: String) {

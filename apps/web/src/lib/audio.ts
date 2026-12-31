@@ -16,8 +16,18 @@ function audio(): { ctx: AudioContext; out: GainNode } | null {
     master.gain.value = 0.5;
     master.connect(ctx.destination);
   }
+  // In the background nothing plays and nothing keeps the phone awake (the store's shell stays loaded there).
+  if (document.hidden) return null;
   if (ctx.state === 'suspended') void ctx.resume();
   return { ctx, out: master! };
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
+    if (ctx?.state === 'running') void ctx.suspend();
+  });
 }
 
 const soundOn = () => useGame.getState().settings.sound;
@@ -172,7 +182,7 @@ export function setMusic(on: boolean) {
 /* ---------- Ball caller voice ---------- */
 export function callBall(ball: number, variant: '75' | '90' | '30' | 'video' = '75') {
   const { voice, sound } = useGame.getState().settings;
-  if (!voice || !sound || typeof speechSynthesis === 'undefined') return;
+  if (!voice || !sound || document.hidden || typeof speechSynthesis === 'undefined') return;
   try {
     speechSynthesis.cancel();
     const text = variant === '75' ? `${letterFor(ball)} ${ball}` : String(ball);
@@ -188,7 +198,7 @@ export function callBall(ball: number, variant: '75' | '90' | '30' | 'video' = '
 
 export function say(text: string) {
   const { voice, sound } = useGame.getState().settings;
-  if (!voice || !sound || typeof speechSynthesis === 'undefined') return;
+  if (!voice || !sound || document.hidden || typeof speechSynthesis === 'undefined') return;
   try {
     speechSynthesis.cancel();
     speechSynthesis.speak(new SpeechSynthesisUtterance(text));

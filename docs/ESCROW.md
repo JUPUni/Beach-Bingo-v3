@@ -25,26 +25,29 @@ host who goes quiet forfeits.
    associated token account for a token, created at the same time at the host's expense), records
    the commitment, and **snapshots the fee, the treasury, the mint and its token program** into the
    room. The lobby now shows the escrow.
-2. **Join.** The guest, seeing the same stake in their lobby, sends `join_room` (or
-   `join_room_token`). The program transfers the same stake, refuses the host's own wallet, and
-   fixes `entropy = SHA-256(guest pubkey ‖ newest SlotHashes entry)`: 32 bytes nobody knew when the
-   host committed. The room becomes `Ready` and records `joined_slot`.
-3. **Play.** The screens poll the room account. Once it is `Ready`, the host may start; the `start`
-   message carries the seed, the two-entry roster (host first, one card each) and the chain's
-   entropy. Every client checks the seed against the commitment and the entropy against what it
-   read from the chain itself, then builds the round with `buildRoom(preset, commitment, seed,
-   roster, clientSeed = entropy)`: the host's card is card 0, the guest's card 1, the drum is the
-   `live:draw` stream. A start with another entropy or roster is refused by honest clients, and
-   cannot change what the chain pays.
-4. **Settle.** Anyone who knows the seed (both players do after `start`) sends `settle(seed)` (or
-   `settle_token`). The program checks `SHA-256(seed) == commitment`, replays the round from the
-   seed and the stored entropy, and pays: the winner takes the prize, a tie splits it (one unit of
-   dust goes to the treasury), and the fee in basis points **from the room's snapshot** goes to the
-   treasury the snapshot names. The room account is closed and its rent returned to the host; a
-   token room also closes its vault, whose rent the host gets back too.
-5. **Timeout.** If nobody settles within `TIMEOUT_SLOTS` (3,000 slots, about 20 minutes) after
-   the join, anyone may send `claim_timeout` (or `claim_timeout_token`): the guest receives the
-   prize and the treasury the fee.
+2. **Join.** The guest, seeing the same stake in their lobby, makes a secret seed of its own, stores it,
+   and sends `join_room(stake, commitment, guest_commitment)` (or `join_room_token`): the terms it saw
+   and the hash of its seed. The program refuses a room that no longer has those terms
+   (`TermsChanged`) and the host's own wallet, and takes the same stake. The room becomes `Ready` and
+   records `joined_slot`.
+3. **Play.** The guest's app sends its seed to the host once the chain shows the join, never before: a
+   host that knew it earlier could still call the room off. The round's client seed is
+   `SHA-256(host commitment ‖ guest seed)`, which neither player could know or steer when it committed.
+   The host starts; the `start` message carries both seeds, the two-entry roster (host first, one card
+   each) and the client seed. Every client checks each seed against its commitment, then builds the
+   round with `buildRoom(preset, commitment, seed, roster, clientSeed)`: the host's card is card 0,
+   the guest's card 1, the drum is the `live:draw` stream.
+4. **Settle.** Anyone who knows both seeds (both players do after `start`) sends `settle(server_seed,
+   guest_seed)` (or `settle_token`; the guest's seed is left out when it is already on chain). The
+   program checks both commitments, replays the round and pays: the winner takes the prize, a tie
+   splits it (one unit of dust goes to the treasury), and the fee in basis points **from the room's
+   snapshot** goes to the treasury the snapshot names. The room account is closed and its rent
+   returned to the host; a token room also closes its vault, whose rent the host gets back too.
+5. **Somebody goes quiet.** A guest whose host does not start publishes its seed with `reveal_guest`;
+   if the round is not settled within `TIMEOUT_SLOTS` (3,000 slots, about 20 minutes) after that,
+   `claim_timeout` gives the guest the prize. A guest that never hands over its seed forfeits:
+   `GUEST_TIMEOUT_SLOTS` (9,000 slots, about an hour) after the join the host may claim. The treasury
+   takes its fee either way.
 6. **Cancel.** Before a join, the host may `cancel_room` (or `cancel_room_token`) and take the
    stake and the rent back.
 
@@ -52,6 +55,9 @@ One escrow is one round: after settlement the live room continues unstaked until
 new escrow with a new commitment.
 
 ## Halls: the same escrow for two to eight players
+
+> **Not on mainnet.** Halls are behind the program's `halls` build feature and `VITE_ENABLE_HALLS`,
+> off by default, until their randomness comes from outside the table (docs/SECURITY-REVIEW.md).
 
 A `Hall` is a room with seats. The host opens it with a stake **per card**, a number of seats
 (2–8) and its own cards (1–4), committing to the seed as before; each guest joins once with 1–4
@@ -214,10 +220,11 @@ The SOL instructions keep the names, arguments and account lists of the first de
 | `register_mint` | `min_stake`, `max_stake`, `fee_bps`, `seeker_fee_bps`, `pack_prices`, `discount_bps` | config (`has_one = admin`), admin (signer, payer), mint, mint_entry (init), treasury's ATA, token program, system program | the refusals above; the treasury ATA exists |
 | `set_mint` | the same, plus `enabled` | config, admin (signer), mint_entry | bounds and fee tiers |
 | `open_room` | `code: [u8; 5]`, `stake: u64`, `commitment: [u8; 32]` | config, room (init, paid by host), host (signer), system program | not paused; stake in range; code from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` |
-| `join_room` | none | config, room, guest (signer), SlotHashes sysvar (by address), system program | not paused; Open; guest ≠ host; a SOL room |
+| `join_room` | `stake: u64`, `commitment: [u8; 32]`, `guest_commitment: [u8; 32]` | config, room, guest (signer), system program | not paused; Open; guest ≠ host; a SOL room; the stake and commitment are the room's |
+| `reveal_guest` | `guest_seed: [u8; 32]` | room, payer (signer) | Ready; not yet revealed; `SHA-256(seed) == guest_commitment`; SOL and token rooms |
 | `cancel_room` | none | room (`close = host`, `has_one = host`), host (signer) | Open; a SOL room |
-| `settle` | `server_seed: [u8; 32]` | config, room (`close = host`, `has_one = host, guest, treasury`), host, guest, treasury, settler (signer) | Ready; `SHA-256(seed) == commitment`; the treasury is the snapshot's |
-| `claim_timeout` | none | same as `settle` | Ready; `slot ≥ joined_slot + 3,000` |
+| `settle` | `server_seed: [u8; 32]`, `guest_seed: Option<[u8; 32]>` | config, room (`close = host`, `has_one = host, guest, treasury`), host, guest, treasury, settler (signer) | Ready; both seeds match their commitments (the guest's may be on chain already); the treasury is the snapshot's |
+| `claim_timeout` | none | same as `settle` | Ready; the guest's seed is out and `slot ≥ revealed_slot + 3,000` (guest wins), or it is not and `slot ≥ joined_slot + 9,000` (host wins) |
 | `open_hall` | `code`, `stake_per_card: u64`, `max_players: u8` (2–8), `cards: u8` (1–4), `commitment` | config, hall (init, paid by host), host (signer), system program | not paused; stake, seats and cards in range; code alphabet |
 | `join_hall` | `cards: u8` | config, hall, player (signer), SlotHashes sysvar, system program | not paused; Open; a seat left; one seat per wallet; the join that fills the hall locks it |
 | `lock_hall` | none | config, hall, player (signer), SlotHashes sysvar | not paused; Open; two players or more; a seated guest, never the host; SOL and token halls alike |
@@ -230,14 +237,14 @@ The token instructions beside them:
 | Instruction | Arguments | Accounts, in order | Checks |
 |---|---|---|---|
 | `open_room_token` | `code`, `stake`, `commitment` | config, mint_entry, mint, room (init), vault (the room's ATA, created here), host's token account, host (signer), token program, associated token program, system program | not paused; mint enabled; stake within the entry's bounds; the mint still has no fee, no hook and is not paused |
-| `join_room_token` | none | config, mint_entry, room, mint, vault, guest's token account, guest (signer), SlotHashes sysvar, token program | as `join_room`, with the mint re-checked |
+| `join_room_token` | as `join_room` | config, mint_entry, room, mint, vault, guest's token account, guest (signer), token program | as `join_room`, with the mint re-checked |
 | `cancel_room_token` | none | room, host (signer), mint, vault, host's token account, treasury's ATA, token program | Open; the stake back, the vault closed |
-| `settle_token`, `claim_timeout_token` | `server_seed` / none | room, host, mint, vault, host's token account, guest's token account, treasury's ATA, token program, settler (signer) | as the SOL ones; each recipient paid or credited |
+| `settle_token`, `claim_timeout_token` | as `settle` / none | room, host, mint, vault, host's token account, guest's token account, treasury's ATA, token program, settler (signer) | as the SOL ones; each recipient paid or credited |
 | `claim_credit` | `index` (0 host, 1 guest, 255 treasury) | room, host, mint, vault, destination, treasury's ATA, token program, Memo program, payer (signer) | Settled; something owed; the destination belongs to the creditor and holds the mint |
 | `prove_seeker_room` | none | config, room, host (signer), mint_entry (the program id for a SOL room), SGT token account, SGT mint | Open; the proof above |
 | `open_hall_token`, `join_hall_token`, `cancel_hall_token`, `settle_hall_token`, `claim_timeout_hall_token`, `claim_credit_hall`, `prove_seeker_hall` | as the hall's | as the room's, the hall in place of the room; the roster's token accounts as remaining accounts for cancel, settle and timeout | as the room's |
-| `buy_pack` | `pack: u8` | config (`has_one = treasury`), buyer (created if needed), wallet (signer, payer), treasury, system program, then the SGT token account and mint or the program id twice | not paused; the pack is sold for SOL; a proof passed must verify |
-| `buy_pack_token` | `pack: u8` | config, mint_entry, mint, buyer, wallet (signer), wallet's token account, the registered treasury account, token program, system program, the two optional SGT accounts | not paused; mint enabled; the pack is sold in this mint; the mint re-checked |
+| `buy_pack` | `pack: u8`, `max_price: u64`, `min_coins: u32` | config (`has_one = treasury`), buyer (created if needed), wallet (signer, payer), treasury, system program, then the SGT token account and mint or the program id twice | not paused; the pack is sold for SOL; a proof passed must verify |
+| `buy_pack_token` | as `buy_pack` | config, mint_entry, mint, buyer, wallet (signer), wallet's token account, the registered treasury account, token program, system program, the two optional SGT accounts | not paused; mint enabled; the pack is sold in this mint; the mint re-checked |
 
 A room: `pot = 2 × stake`, `fee = pot × fee_bps / 10,000` (u128 arithmetic), `prize = pot − fee`.
 A hall: `pot = stake_per_card × cards_sold`, the same fee, `share = prize / winning_cards` to each
@@ -297,13 +304,13 @@ units, go to the players the engine names.
 
 ## Trust and threat model
 
-- **A malicious host** commits before it knows the guest's key or the slot hash, so it cannot pick a
-  seed that favours it. After the join it knows the outcome before anyone else; if it lost, its only
-  move is silence, and silence pays the guest the same prize after the timeout. It can cancel just
-  before a join lands (the guest's transaction fails; nothing is lost). A modified host client
-  cannot make honest clients play a different round, and the chain never reads the screens.
-- **A malicious guest** cannot grind the entropy: the outcome needs the seed, which it does not have
-  until `start`. Once it has the seed it can settle early, which changes nothing.
+- **A malicious host** commits before it sees anything of the guest's, and the guest shows only a hash
+  until the join is final, so neither can pick a seed that favours it. Once the guest's seed arrives
+  the host knows the outcome first; if it lost, its only move is silence, and then the guest publishes
+  its seed and takes the prize after the timeout. A host may cancel before a join lands (the guest's
+  transaction fails; nothing is lost), and a room reopened on other terms refuses the old join.
+- **A malicious guest** learns the outcome only from `start`, when the host can already settle.
+  Withholding its own seed forfeits the pot to the host.
 - **A hall** is locked by a guest, never the host, for the same reason: whoever fixes the slot must
   not know the seed. The residual risk is a host that also controls a guest wallet, the residue of
   every public-beacon commit–reveal; honest guests shrink the window by locking as soon as they are
@@ -326,17 +333,11 @@ units, go to the players the engine names.
   a player by naming a stranger's account.
 - **Clock skew** moves when balls appear, not which balls; the chain's only time rule is the
   timeout, counted in slots.
-- **Slot-hash entropy.** The newest SlotHashes entry during slot *S* is the hash of slot *S − 1*,
-  public once slot *S* begins. That is safe here only because the outcome also needs the secret
-  seed. The theoretical surface is a host who is, or colludes with, the leader of slots *S − 1* and
-  *S*: it knows the seed, receives the guest's join, could try to grind the block hash and then
-  include the join. It cannot predict when a guest will join and grinding a bank hash is expensive,
-  but the surface is not zero.
-- **The host's seed lives in memory.** The machine keeps `serverSeed` in the tab and never stores
-  it. A reload between the guest's join and `start` loses it; the host cannot reveal and the guest
-  takes the pot after 20 minutes (in a hall, the host's deposit goes to the guests; a guest whose
-  host left an open table can lock it to start that clock). After `start` every player holds the
-  seed.
+- **Validators and RPC providers** decide only when a transaction lands. A room's luck uses nothing of
+  the chain's, so timing changes nothing.
+- **Both seeds are kept on the device** (`apps/web/src/solana/escrowRecords.ts`) from before the wallet
+  signs until the escrow is gone; the Wallet window offers each open stake its way out. A player who
+  clears the browser's storage in between loses its half, and with it the round.
 
 Known gaps in this version, both documented in `programs/wave_duel/README.md`:
 
@@ -351,8 +352,7 @@ Known gaps in this version, both documented in `programs/wave_duel/README.md`:
   review describes is the change to make if guarded wallets turn out to be common.
 
 For mainnet the list is known: the upgrade authority and the config admin moved from one hot key to
-a multisig (or the program frozen after review); an independent audit; a second source of entropy
-or a delayed entropy step to close the leader surface; monitoring that can use the `paused` switch
+a multisig (or the program frozen after review); an independent audit; monitoring that can use the `paused` switch
 and the per-mint `enabled` flag quickly; and the 75- and 90-ball halls, whose card builders and
 patterns are not ported (the hall escrow plays Wave Rush's 30-ball card only).
 
@@ -370,7 +370,7 @@ case × 1.5, and `waveToken.test.ts` asserts that headroom.
 ```bash
 cd programs/wave_duel
 cargo test --release               # 7 tests: room and hall vectors, room == two-card hall, the message bytes, int() at the edge
-cargo build-sbf                    # → target/deploy/wave_duel.so (710,680 bytes with the token paths)
+./build.sh                         # → target/deploy/wave_duel.so (mainnet) and wave_duel_halls.so (devnet)
 cd ../..
 pnpm --filter @beach-bingo/web test  # runs the LiteSVM suites (5 room, 6 hall, 15 token tests) when the .so exists, else skips them
 ```

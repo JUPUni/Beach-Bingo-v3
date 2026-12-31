@@ -346,3 +346,40 @@ describe('Seeker identity', () => {
     expect(playerName(useGame.getState())).toBe('poseid0n.skr');
   });
 });
+
+describe('the stake gate', () => {
+  beforeEach(reset);
+
+  it('asks for the age declaration before a first stake, without touching the table or opening the shop', () => {
+    useGame.getState().setRegion({ country: 'KN', region: null });
+    expect(useGame.getState().requestStake()).toBe('gate');
+    expect(useGame.getState().popup).toBe('age');
+    expect(useGame.getState().pendingCoins).toBeNull();
+    useGame.getState().confirmAge();
+    const after = useGame.getState();
+    expect(after.popup).toBeNull();
+    expect(after.table).toBe('shells');
+    expect(after.requestStake()).toBe('done');
+    expect(useGame.getState().popup).toBeNull();
+  });
+
+  it('refuses a stake in Washington State and during a cool-off, with the reason', () => {
+    useGame.getState().confirmAge();
+    useGame.getState().setRegion({ country: 'US', region: 'WA' });
+    expect(useGame.getState().requestStake()).toBe('blocked');
+    expect(useGame.getState().stakeBlockedReason()).toBe(WASHINGTON_MESSAGE);
+    expect(useGame.getState().popup).toBeNull();
+    // Real money: the markets docs/PRODUCTION.md blocks, and an unknown country, are refused too.
+    for (const country of ['US', 'GB', 'FR', 'IR', null]) {
+      useGame.getState().setRegion({ country, region: null });
+      expect(useGame.getState().requestStake(), String(country)).toBe('blocked');
+    }
+    useGame.setState({ region: null });
+    expect(useGame.getState().requestStake()).toBe('blocked');
+    useGame.getState().setRegion({ country: 'KN', region: null });
+    expect(useGame.getState().requestStake()).toBe('done');
+    useGame.setState({ limits: { ...useGame.getState().limits, coolOffUntil: Date.now() + 60_000 } });
+    expect(useGame.getState().requestStake()).toBe('blocked');
+    expect(useGame.getState().stakeBlockedReason()).toMatch(/^Cool-off active until /);
+  });
+});
