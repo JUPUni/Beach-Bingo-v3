@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Build the program twice, side by side:
-#   target/deploy/wave_duel.so        what mainnet gets: rooms, the registry, the shop
-#   target/deploy/wave_duel_halls.so  the same with `--features halls`, for devnet and the hall tests
-# Both fail on a stack-frame warning: the SBF linker only warns, and the program then crashes on chain.
+# Build the program three times, side by side:
+#   target/deploy/wave_duel.so        what mainnet gets: the shop, the mint registry, the config
+#   target/deploy/wave_duel_rooms.so  the same with `--features rooms`: staked 1v1 rooms too
+#   target/deploy/wave_duel_halls.so  with `--features halls`: rooms and halls, for devnet and the tests
+# All fail on a stack-frame warning: the SBF linker only warns, and the program then crashes on chain.
 set -euo pipefail
 cd "$(dirname "$0")"
 TOOLS="${PLATFORM_TOOLS:-v1.57}"
@@ -22,7 +23,8 @@ build() { # name, extra cargo args...
   cp "$out/deploy/wave_duel.so" "target/deploy/$name.so"
 }
 build wave_duel & a=$!
-build wave_duel_halls --features halls & b=$!
-wait $a; wait $b
-sha256sum target/deploy/wave_duel.so target/deploy/wave_duel_halls.so
-wc -c target/deploy/wave_duel.so target/deploy/wave_duel_halls.so
+build wave_duel_rooms --features rooms & b=$!
+build wave_duel_halls --features halls & c=$!
+wait $a; wait $b; wait $c
+sha256sum target/deploy/wave_duel.so target/deploy/wave_duel_rooms.so target/deploy/wave_duel_halls.so
+wc -c target/deploy/wave_duel.so target/deploy/wave_duel_rooms.so target/deploy/wave_duel_halls.so

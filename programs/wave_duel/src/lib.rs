@@ -1,6 +1,8 @@
-//! wave_duel: trustless Wave Rush escrows for Beach Bingo, in two shapes.
+//! wave_duel: Beach Bingo's chain coin shop and, behind build features, trustless Wave Rush escrows in
+//! two shapes. **Mainnet's build is the shop alone** (docs/MAINNET.md): built without features, the
+//! program has the config, the mint registry and `buy_pack*`, and no instruction that takes a stake.
 //!
-//! **Room (1v1).** The host opens a room with a stake and a commitment (SHA-256 of a secret
+//! **Room (1v1; `rooms` feature, off by default).** The host opens a room with a stake and a commitment (SHA-256 of a secret
 //! seed). A guest joins with the same stake and a commitment to a secret seed of its own, naming
 //! the stake and the host's commitment it agreed to. The round is drawn from both seeds, so neither
 //! player, no validator and no RPC can know or steer it before both are revealed. Anyone holding
@@ -40,8 +42,8 @@
 //! allows it (docs/PRODUCTION.md).
 #![allow(unexpected_cfgs)]
 #![allow(deprecated)]
-// The hall helpers stay compiled (and type-checked) without the feature that calls them.
-#![cfg_attr(not(feature = "halls"), allow(dead_code, unused_imports))]
+// The room and hall helpers stay compiled (and type-checked) without the features that call them.
+#![cfg_attr(not(all(feature = "rooms", feature = "halls")), allow(dead_code, unused_imports))]
 use anchor_lang::prelude::*;
 use anchor_lang::system_program::{transfer, Transfer};
 use anchor_lang::AccountsClose;
@@ -280,6 +282,7 @@ pub mod wave_duel {
     /* ---------- Rooms (SOL) ---------- */
 
     /// The host commits to a seed and puts up the stake.
+    #[cfg(feature = "rooms")]
     pub fn open_room(ctx: Context<OpenRoom>, code: [u8; 5], stake: u64, commitment: [u8; 32]) -> Result<()> {
         require!(!ctx.accounts.config.paused, DuelError::Paused);
         require!((MIN_STAKE..=MAX_STAKE).contains(&stake), DuelError::StakeOutOfRange);
@@ -302,6 +305,7 @@ pub mod wave_duel {
     /// The guest matches the stake and commits to a seed of its own. `stake` and `commitment` are the
     /// terms the guest agreed to: a room's address depends only on the host and the code, so a host
     /// can cancel and reopen it on other terms while the join is in flight, and the join must fail then.
+    #[cfg(feature = "rooms")]
     pub fn join_room(ctx: Context<JoinRoom>, stake: u64, commitment: [u8; 32], guest_commitment: [u8; 32]) -> Result<()> {
         require!(!ctx.accounts.config.paused, DuelError::Paused);
         require!(ctx.accounts.room.is_sol(), DuelError::NotSolEscrow);
@@ -320,6 +324,7 @@ pub mod wave_duel {
     /// Publish the guest's seed: the round's entropy is fixed on chain and the host's time to reveal
     /// starts. Anyone holding the seed may send it, for a SOL or a token room. A settlement can carry
     /// the seed itself, so this is needed only when the host will not play on.
+    #[cfg(feature = "rooms")]
     pub fn reveal_guest(ctx: Context<RevealGuest>, guest_seed: [u8; 32]) -> Result<()> {
         let room = &mut ctx.accounts.room;
         require!(room.state == RoomState::Ready as u8, DuelError::NotReady);
@@ -331,6 +336,7 @@ pub mod wave_duel {
     }
 
     /// Before anyone joins, the host takes the stake back. `close` returns stake and rent together.
+    #[cfg(feature = "rooms")]
     pub fn cancel_room(ctx: Context<CancelRoom>) -> Result<()> {
         require!(ctx.accounts.room.is_sol(), DuelError::NotSolEscrow);
         Ok(())
@@ -338,6 +344,7 @@ pub mod wave_duel {
 
     /// Anyone reveals the host's seed, and the guest's unless it is on chain already; the program
     /// replays the round and pays.
+    #[cfg(feature = "rooms")]
     pub fn settle(ctx: Context<Settle>, server_seed: [u8; 32], guest_seed: Option<[u8; 32]>) -> Result<()> {
         let room = &ctx.accounts.room;
         require!(room.is_sol(), DuelError::NotSolEscrow);
@@ -366,6 +373,7 @@ pub mod wave_duel {
 
     /// One side went quiet. With the guest's seed on chain the host had `TIMEOUT_SLOTS` to reveal and
     /// the guest takes the pot; without it the guest had `GUEST_TIMEOUT_SLOTS` and the host does.
+    #[cfg(feature = "rooms")]
     pub fn claim_timeout(ctx: Context<Settle>) -> Result<()> {
         let room = &ctx.accounts.room;
         require!(room.is_sol(), DuelError::NotSolEscrow);
@@ -384,6 +392,7 @@ pub mod wave_duel {
 
     /// The host commits to a seed and stakes `stake` base units of a registered mint. The vault is
     /// the room PDA's associated token account, created here (idempotently) at the host's expense.
+    #[cfg(feature = "rooms")]
     pub fn open_room_token(ctx: Context<OpenRoomToken>, code: [u8; 5], stake: u64, commitment: [u8; 32]) -> Result<()> {
         require!(!ctx.accounts.config.paused, DuelError::Paused);
         let entry = &ctx.accounts.mint_entry;
@@ -411,6 +420,7 @@ pub mod wave_duel {
     }
 
     /// `join_room` from the guest's token account.
+    #[cfg(feature = "rooms")]
     pub fn join_room_token(ctx: Context<JoinRoomToken>, stake: u64, commitment: [u8; 32], guest_commitment: [u8; 32]) -> Result<()> {
         require!(!ctx.accounts.config.paused, DuelError::Paused);
         require!(ctx.accounts.mint_entry.enabled, DuelError::MintDisabled);
@@ -422,6 +432,7 @@ pub mod wave_duel {
     }
 
     /// Before anyone joins, the host takes the stake back; the vault closes and the rent returns.
+    #[cfg(feature = "rooms")]
     pub fn cancel_room_token(ctx: Context<CancelRoomToken>) -> Result<()> {
         require!(ctx.accounts.room.state == RoomState::Open as u8, DuelError::NotOpen);
         token::require_mint_not_paused(&ctx.accounts.mint.to_account_info())?;
@@ -433,6 +444,7 @@ pub mod wave_duel {
     /// Anyone reveals the seeds; the program replays the round and pays in tokens. Recipients
     /// that cannot be paid are credited (`claim_credit`); the vault and the room close once nothing
     /// is owed.
+    #[cfg(feature = "rooms")]
     pub fn settle_token(ctx: Context<SettleToken>, server_seed: [u8; 32], guest_seed: Option<[u8; 32]>) -> Result<()> {
         let room = &ctx.accounts.room;
         require!(room.state == RoomState::Ready as u8, DuelError::NotReady);
@@ -457,6 +469,7 @@ pub mod wave_duel {
     }
 
     /// `claim_timeout` in tokens.
+    #[cfg(feature = "rooms")]
     pub fn claim_timeout_token(ctx: Context<SettleToken>) -> Result<()> {
         let room = &ctx.accounts.room;
         require!(room.state == RoomState::Ready as u8, DuelError::NotReady);
@@ -474,6 +487,7 @@ pub mod wave_duel {
     /// `TREASURY_CREDIT` the treasury. Anyone may send it; the destination must be a token account
     /// of the creditor for the room's mint. The last claim sweeps any residue to the treasury,
     /// closes the vault and the room, the rent going to the host.
+    #[cfg(feature = "rooms")]
     pub fn claim_credit(ctx: Context<ClaimCredit>, index: u8) -> Result<()> {
         require!(ctx.accounts.room.state == RoomState::Settled as u8, DuelError::NotSettled);
         token::require_mint_not_paused(&ctx.accounts.mint.to_account_info())?;
@@ -510,6 +524,7 @@ pub mod wave_duel {
 
     /// The host of an open room proves it holds a Seeker Genesis Token: the round's fee drops to
     /// the Seeker tier (the mint's `seeker_fee_bps`, or `sol_seeker_fee_bps` for SOL).
+    #[cfg(feature = "rooms")]
     pub fn prove_seeker_room(ctx: Context<ProveSeekerRoom>) -> Result<()> {
         require!(ctx.accounts.room.state == RoomState::Open as u8, DuelError::NotOpen);
         let fee = seeker_fee(&ctx.accounts.config, ctx.accounts.room.mint, ctx.accounts.mint_entry.as_deref())?;

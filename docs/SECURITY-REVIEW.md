@@ -11,7 +11,7 @@ and by running it: the compiled program in LiteSVM, and the whole mainnet setup 
 |---|---|
 | Free play with shells | Ready. |
 | Coin Shop on mainnet | Ready to configure and switch on once the owner's inputs are in (docs/MAINNET.md). |
-| Staked 1v1 rooms | Reworked and tested; keep `VITE_ENABLE_ONCHAIN_STAKES` off until the outside audit, legal advice and a licence. |
+| Staked 1v1 rooms | Reworked and tested, and not in the mainnet build (the owner chose the shop first, 2026-12-31): they wait for the outside audit, legal advice and a licence. |
 | Staked tables of 3 to 8 (halls) | Not in the mainnet build. A table needs randomness that nobody at it can influence (a VRF such as ORAO); until then they are a devnet demonstration. |
 | Android shell | Changed in this review and not yet rebuilt; test it on a Seeker before submitting. |
 
@@ -28,8 +28,10 @@ and by running it: the compiled program in LiteSVM, and the whole mainnet setup 
 4. **A buyer pays the price it was shown.** `buy_pack` carries the highest price and the fewest coins
    the buyer accepts (`PackTermsChanged`).
 5. **It runs when built with today's tools.** Token accounts are boxed so every stack frame fits;
-   `build.sh` fails if one ever does not again. The mainnet binary is 636,104 bytes (was 889,360).
+   `build.sh` fails if one ever does not again. With rooms the binary is 636,104 bytes (was 889,360).
 6. **Smaller stakes at the start:** `MAX_STAKE` is 1 SOL, as docs/PRODUCTION.md proposed (was 100).
+7. **Mainnet's build is the shop alone.** Rooms are behind the `rooms` build feature and halls behind
+   `halls`; without them the program has no instruction that takes a stake (399,776 bytes).
 
 ## What changed in the app and the site
 
@@ -68,8 +70,9 @@ and by running it: the compiled program in LiteSVM, and the whole mainnet setup 
 ## How to repeat it
 
 ```bash
-programs/wave_duel/build.sh                      # both builds; fails on a stack overflow
+programs/wave_duel/build.sh                      # all three builds; fails on a stack overflow
 (cd programs/wave_duel && cargo test --release)
 pnpm typecheck && pnpm lint && pnpm test         # LiteSVM suites included
-node apps/web/scripts/qa/local-chain.mjs &       # then setup.mjs plan / apply / handover against it
+node apps/web/scripts/qa/local-chain.mjs &       # mainnet's build (--rooms, --halls for the others);
+                                                 # then setup.mjs plan / apply / handover against it
 ```

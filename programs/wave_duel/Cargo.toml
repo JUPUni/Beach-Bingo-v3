@@ -2,7 +2,7 @@
 name = "wave_duel"
 version = "0.1.0"
 edition = "2021"
-description = "Beach Bingo: a trustless 1v1 Wave Rush escrow. The host commits to a seed, both stake SOL, and anyone can settle by revealing the seed: the program replays the 30-ball round itself."
+description = "Beach Bingo: the chain coin shop and, behind build features, a trustless 1v1 Wave Rush escrow. The host commits to a seed, both stake SOL, and anyone can settle by revealing the seed: the program replays the 30-ball round itself."
 license = "UNLICENSED"
 
 [lib]
@@ -11,9 +11,12 @@ name = "wave_duel"
 
 [features]
 default = []
-# The multi-player hall instructions. Off for mainnet: a hall needs randomness no player can steer
-# (see docs/SECURITY-REVIEW.md). Devnet and the hall tests build with it.
-halls = []
+# The staked 1v1 room instructions. Off for mainnet: the shop launches first (docs/MAINNET.md), and a
+# program without them takes no stake from anyone, whatever client calls it.
+rooms = []
+# The multi-player hall instructions, on top of the rooms. Off for mainnet: a hall needs randomness no
+# player can steer (see docs/SECURITY-REVIEW.md). Devnet and the hall tests build with it.
+halls = ["rooms"]
 cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []
