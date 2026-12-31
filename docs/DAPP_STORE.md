@@ -10,7 +10,7 @@ steps only the owner can take. Where the store's own docs move, they win:
 
 | Piece | Where | State |
 |---|---|---|
-| The game | `apps/web`, served at `beachbingo.xyz/app/` | Live. Season 3 with live rooms. |
+| The game | `apps/web`, served at `beachbingo.xyz/app/` | Live, with live rooms. |
 | The shell | `android/` (AGP 9.3.2, Gradle 9.7.1, compile/target SDK 37, min SDK 28, Kotlin 2.4.10) | `gradle.properties` points it at `/app/`; application id `xyz.beachbingo.app`, version code 1, version name 0.1.0. |
 | Launcher icon | `android/app/src/main/res/` | Drawn by `pnpm brand` from the brand kit (adaptive layers, legacy mipmaps, monochrome). |
 | Store art | `packages/brand/kit/store/` | `dapp-store-icon-512.png`, `dapp-store-banner-1200x600.{png,jpg}`, `dapp-store-feature-1200x1200.{png,jpg}`, `screenshots/dapp-store-screenshot-01…06-1080x1920.png` |
@@ -126,7 +126,7 @@ have no cash value; never a promise of money.
   (docs/MAINNET.md): a reviewer who finds "The Coin Shop opens soon" against a listing that
   sells coins has a reason to reject it. If the app must be submitted before the shop opens, use
   the copy under "Before the shop opens" below.
-- **What's new (0.1.0):** Season 3: the island adventure, five halls, live rooms with friends,
+- **What's new (0.1.0):** ALL NEW: the island adventure, five halls, live rooms with friends,
   and the fairness check.
 - **Category:** Games. **Age rating:** the questionnaire's answers for simulated casino-style play
   **with in-app purchases** (coin packs: digital goods consumed in the game, no cash value, no
