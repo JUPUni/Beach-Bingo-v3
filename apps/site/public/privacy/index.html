@@ -37,7 +37,7 @@
 <header class="hero">
   <div class="top">
     <span><b><a href="/">Beach Bingo</a></b></span>
-    <span class="rt">Updated: <b>6 Oct 2026</b></span>
+    <span class="rt">Updated: <b>31 Dec 2026</b></span>
   </div>
   <div class="core">
     <p class="kicker"><b>Privacy</b>What the game knows about you</p>
@@ -69,7 +69,7 @@
     <p>We run none of this and keep none of it. The relays are the public ones the <code>trystero</code> library lists, unless you point the game at a relay of your own. The people in a room see the name you typed in your profile; pick one you are happy to show them.</p>
 
     <h2>The region check</h2>
-    <p>Once, when it loads, the game asks <code>beachbingo.xyz/api/geo</code>. That function reads the country and region that Vercel attaches to the request from your connection's address and returns them; it does not read, log or store the address itself, and we keep nothing from the call. The game uses the answer for one thing: keeping the Coin Shop, the coin tables and staked rooms closed in Washington State. If the call fails or answers nothing, play goes on with your own declaration. Play with shells is never affected by the answer.</p>
+    <p>Once, when it loads, the game asks <code>beachbingo.xyz/api/geo</code>. That function reads the country and region that Vercel attaches to the request from your connection's address and returns them; it does not read, log or store the address itself, and we keep nothing from the call. The game uses the answer for one thing: keeping the Coin Shop and the coin tables closed in Washington State, and staked rooms closed in the places the terms list. If the call fails or answers nothing, the coin tables go by your own declaration and staked rooms stay closed. Play with shells is never affected by the answer.</p>
 
     <h2>Server logs</h2>
     <p>The site is served by Vercel. As with any website, requests for its pages and files pass through its servers, which keep standard access logs (the address the request came from, the page asked for, the browser's user-agent string, the time) for a short period to run and protect the service. We do not add anything to those logs and do not use them to identify players.</p>

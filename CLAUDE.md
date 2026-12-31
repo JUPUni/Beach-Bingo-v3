@@ -11,6 +11,15 @@ in docs/PRODUCTION.md). Regulation: only the bare minimum to get on and stay on 
 the 18+ declaration, the Washington block (`/api/geo`), the cool-off, the terms and privacy pages.
 Publisher: a **Delaware LLC** (documents to follow; approved on the dApp Store).
 
+## Review of 2026-12-31 (read docs/SECURITY-REVIEW.md)
+
+Branch **`claude/mainnet-readiness`** joins `main` and `claude/practical-cray-imztyh` and is the
+newest work; nothing on it is merged, deployed or on mainnet. Staked rooms draw from two seeds now;
+halls are out of the mainnet build; the advice is shop first, stakes after an outside audit and
+legal advice (the owner decides). Rehearse any mainnet step on
+`node apps/web/scripts/qa/local-chain.mjs`. The program on devnet is still the old one, so the new
+client needs a devnet upgrade before it can play there.
+
 ## Decided
 
 - **Admin = jola.skr** `Dox9t9toz7BwwHJaqqsTpt9J74DWkXidP921FJQgWGE5`; **pauser = solsurfers.skr**
@@ -29,11 +38,11 @@ Publisher: a **Delaware LLC** (documents to follow; approved on the dApp Store).
 2. The LLC's **legal name and support email** (terms and privacy pages name no entity yet).
 3. The **`.secrets` folder** (program key pair `wave_duel-keypair.json`, deployer) from the devnet
    work, or "new address". It is NOT in this checkout; without it the program id changes.
-4. **~9 SOL** for the mainnet deploy.
+4. **~7.5 SOL** for the mainnet deploy (about 3.6 stays as rent).
 5. A **paid RPC URL**. Never by email; keys and RPC URLs go into a session or a terminal.
 
 Then, in order: deploy and `setup.mjs apply` → test-buy a pack → `handover` to jola.skr → build
-the site with `VITE_WAVE_DUEL_PROGRAM=6fvQ… VITE_ENABLE_ONCHAIN_STAKES=true VITE_SOLANA_RPC_URL=…
+the site with `VITE_WAVE_DUEL_PROGRAM=6fvQ… VITE_SOLANA_RPC_URL=…
 pnpm site:app` → redeploy beachbingo.xyz → owner runs `android/release.sh --new-key` and submits.
 
 ## How beachbingo.xyz deploys (it does NOT deploy from git)
@@ -49,9 +58,9 @@ by grepping the live page for a string the commit added.
 
 ## Branch and builds
 
-- Work branch `claude/practical-cray-imztyh`, not merged to `main`; the live site is pinned to a
-  commit on it, so merging is not needed for a deploy.
+- The live site is pinned to a commit, so merging is not needed for a deploy.
 - `apps/site/public/app/` is the committed game bundle (`pnpm site:app`). Production today is
   built **without** program flags: the shop shows "opens soon" and stake/admin UI is hidden.
+- The program: `programs/wave_duel/build.sh` (both builds).
 - Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`.
 - Android SDK for `release.sh` must be installed per session (not kept).

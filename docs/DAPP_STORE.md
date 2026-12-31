@@ -119,9 +119,7 @@ have no cash value; never a promise of money.
   before the first ball. Shells are free play money, never bought or sold. Coins, for the coin
   tables, come from the Coin Shop (SOL, USDC, PYUSD, JUP or SKR; linked Seekers 25% off with
   SKR) and have no cash value: no selling, no transfers, no refunds. The coin tables and the shop
-  are 18+ and not offered in Washington State. Staked Wave Rush rooms let friends each stake the
-  same SOL or token into an on-chain escrow that pays the winner, less a fee shown before you
-  stake; 18+, not in Washington State, and you can lose your stake. Link your Seeker and play under
+  are 18+ and not offered in Washington State. Link your Seeker and play under
   your Seeker ID (your .skr name), with the Seeker deals and a welcome perk.
 
   This copy describes the Coin Shop, so submit it only once the shop sells on beachbingo.xyz
@@ -133,10 +131,9 @@ have no cash value; never a promise of money.
 - **Category:** Games. **Age rating:** the questionnaire's answers for simulated casino-style play
   **with in-app purchases** (coin packs: digital goods consumed in the game, no cash value, no
   refunds) and an in-app 18+ gate on the coin tables and the shop; play with shells is open to all.
-  **Real-money wagering yes:** staked Wave Rush rooms, where players stake SOL or tokens into the
-  escrow program and it pays the winners, less a fee. Declare it; an undeclared real-money feature
-  is the likeliest reason a listing is pulled. A wallet signature is requested to pay for a pack
-  and to stake, settle or claim in a staked room.
+  **Real-money wagering no**, while staked rooms are switched off (docs/SECURITY-REVIEW.md). The day
+  they open, answer yes and say so in the copy first: an undeclared real-money feature is the
+  likeliest reason a listing is pulled. A wallet signature is requested only to pay for a pack.
 - **Icon:** `packages/brand/kit/store/dapp-store-icon-512.png` (512 × 512).
 - **Banner:** `dapp-store-banner-1200x600.png`. **Feature graphic:** `dapp-store-feature-1200x1200.png`.
 - **Screenshots (1080 × 1920):** `screenshots/dapp-store-screenshot-01…06`. Portrait, no device
@@ -177,7 +174,7 @@ purchases **no**. Switch back to the copy above, and the questionnaire with it, 
 - **Wallet use is honest.** The app reads an address and looks up the Seeker Genesis Token for the
   perk, and asks for a signature only to pay for a coin pack in the shop. Say so in the listing's
   wallet-permissions notes.
-- **Updates.** A new release NFT per version; the review takes about **3–5 business days** and the
+- **Updates.** A new release NFT per version; the review takes about **3 to 4 business days** (the portal's page, read 2026-12-31) and the
   result comes by email from `publishersupport@dappstore.solanamobile.com`. Web changes need no
   release; only the shell (icon, package, permissions, URL) does.
 
