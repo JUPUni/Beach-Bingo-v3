@@ -144,8 +144,10 @@
   justify-items: center;
 }
 
+/* Over the card's edge and out of the flow, so the cards below stay where they are when it appears. */
 .room__togo {
-  margin-top: -0.9rem;
+  position: absolute;
+  bottom: -0.7rem;
   padding: 0.15rem 0.8rem;
   border-radius: 99rem;
   background: linear-gradient(#ffd54a, #f39b00);
@@ -357,4 +359,9 @@
   font-family: var(--font-display);
   font-size: 1.3rem;
   color: #dbe6ff;
+}
+
+/* The jackpot has a line to itself, so the three figures above it fill theirs. */
+.room__info:has(.room-stat--jackpot) {
+  grid-template-columns: repeat(3, 1fr);
 }

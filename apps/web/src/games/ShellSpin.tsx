@@ -103,7 +103,7 @@ export default function ShellSpin() {
     if (!s) return;
     const res = shellSpin.collectSpin(s);
     settle(res.payout);
-    fairRef.current?.log(`${shellSpin.slingos(s)} slingos, ${s.extraSpins} extra → ${res.payout}`);
+    fairRef.current?.log(`${shellSpin.slingos(s)} lines, ${s.extraSpins} extra → ${res.payout}`);
     if (res.payout > 0) setWin({ amount: res.payout, mult: res.payout / res.stake });
     else sfx.miss();
     render();
@@ -145,7 +145,7 @@ export default function ShellSpin() {
     >
       <div className="casino__row">
         <span className="pill">
-          🐚 {lines} slingo{lines === 1 ? '' : 's'} · pays {ladder[lines]}×
+          🐚 {lines} line{lines === 1 ? '' : 's'} · pays {ladder[lines]}×
         </span>
         <FairChip nonce={nonce} commitment={commitment} />
       </div>
@@ -186,9 +186,9 @@ export default function ShellSpin() {
           <div className="casino__hint panel">
             <p>
               11 spins, 5 reels, one card. Numbers daub automatically; 🌴 lets you daub any square in its column, ☀️ any square at
-              all. Complete lines (slingos) to climb the ladder — 12 slingos pays 1,500×.
+              all. Complete lines to climb the ladder: all 12 lines pay 1,500×.
             </p>
-            <p className="small-note">After your spins you can buy extras, priced at their exact expected value ÷ 96%.</p>
+            <p className="small-note">After your spins you can buy more. Extra spins pay back 96% of their price on average.</p>
           </div>
         )}
       </div>

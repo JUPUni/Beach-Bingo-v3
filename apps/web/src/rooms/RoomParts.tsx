@@ -56,7 +56,8 @@ export function PlayerCards({
   const player = room.players.find((p) => p.id === playerId);
   if (!player) return null;
   const stage = openStage(room);
-  const size = room.config.variant === '30' ? 'md' : 'sm';
+  // A card on its own has the room to be big, and in a duel its squares are what you race to tap.
+  const size = room.config.variant === '30' || (room.config.variant === '75' && player.cards.length === 1) ? 'md' : 'sm';
   return (
     <div className={`room__cards room__cards--v${room.config.variant}`}>
       {player.cards.map((card, i) => {
@@ -111,8 +112,8 @@ export function Results({ room, settlement, note }: { room: RoomState; settlemen
       <p className="small-note">
         {note ?? (
           <>
-            Sales {formatCoins(settlement.sales)} · pool {formatCoins(settlement.pool)} · rake {formatCoins(settlement.rake)}. Seed commitment{' '}
-            {room.commitment.slice(0, 12)}… · {CARD_SPECS[room.config.variant].maxBall}-ball drum.
+            {formatCoins(settlement.sales)} in cards sold, {formatCoins(settlement.pool)} of it in prizes. Fair draw{' '}
+            {room.commitment.slice(0, 12)}… from {CARD_SPECS[room.config.variant].maxBall} balls.
           </>
         )}
       </p>

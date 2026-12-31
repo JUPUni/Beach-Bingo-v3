@@ -1,7 +1,5 @@
 import { KENO_RTP } from './keno.ts';
 import { RIPTIDE_LEVELS } from './cashout.ts';
-import { EXTRA_BALL_RTP } from './videoBingo.ts';
-import { EXTRA_SPIN_RTP } from './spin.ts';
 import { ROOM_PRESETS } from './room.ts';
 import { tideRtp } from './tidePool.ts';
 import { DIG_RTP } from './crabDig.ts';
@@ -61,7 +59,7 @@ export const MODES: readonly ModeInfo[] = [
   {
     id: 'tidePool',
     name: 'Tide Pool',
-    tagline: 'Instant pattern bingo: pick your sea, balls splash down, lines pay up to 10,000×.',
+    tagline: 'Balls splash down on up to 4 cards, and every line pays, up to 10,000×.',
     kind: 'house',
     players: 'Solo',
     roundTime: '5 s',
@@ -72,7 +70,7 @@ export const MODES: readonly ModeInfo[] = [
   {
     id: 'crabDig',
     name: 'Crab Dig',
-    tagline: 'Dig the card square by square — dodge the crabs and bank your coins.',
+    tagline: 'Dig the card square by square, dodge the crabs and bank your winnings.',
     kind: 'house',
     players: 'Solo',
     roundTime: '10–40 s',
@@ -84,7 +82,7 @@ export const MODES: readonly ModeInfo[] = [
     id: 'blitz',
     name: 'Beach Ball Blitz',
     // The range the slider really pays: the slowest target and the fastest, from the engine's table.
-    tagline: `30-ball speed limbo: call how fast your card fills, from ${times(blitzMultiplier(BLITZ_MAX_TARGET))} to ${times(Math.floor(blitzMultiplier(BLITZ_MIN_TARGET)))}.`,
+    tagline: `Call how fast your 9 numbers fill up: ${times(blitzMultiplier(BLITZ_MAX_TARGET))} to ${times(Math.floor(blitzMultiplier(BLITZ_MIN_TARGET)))}.`,
     kind: 'house',
     players: 'Solo',
     roundTime: '5 s',
@@ -95,11 +93,11 @@ export const MODES: readonly ModeInfo[] = [
   {
     id: 'shellSpin',
     name: 'Shell Spin',
-    tagline: 'Slots meet bingo — spin the reels, daub the card, chase 12 slingos.',
+    tagline: 'Slots meet bingo: spin the reels, daub the card, chase all 12 lines.',
     kind: 'house',
     players: 'Solo',
     roundTime: '1 min',
-    returnToPlayer: `≈90% base · ${pct(EXTRA_SPIN_RTP)} extra spins`,
+    returnToPlayer: '≈90%',
     wager: true,
     volatility: 'high',
   },
@@ -117,11 +115,11 @@ export const MODES: readonly ModeInfo[] = [
   {
     id: 'videoBingo',
     name: 'Tiki Video Bingo',
-    tagline: '4 cards, 30 balls, 13 patterns — then buy extra balls for the big one.',
+    tagline: '4 cards, 30 balls, 13 patterns, then buy extra balls for the big one.',
     kind: 'house',
     players: 'Solo',
     roundTime: '20 s',
-    returnToPlayer: `92.3% base · ${pct(EXTRA_BALL_RTP)} extra balls`,
+    returnToPlayer: '92.3%',
     wager: true,
     volatility: 'medium',
   },

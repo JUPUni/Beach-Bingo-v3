@@ -87,7 +87,7 @@ export default function TidePool() {
             </span>
           ) : null,
         )}
-        <span className="paytable__rtp">RTP {(tidePool.tideRtp(sea) * 100).toFixed(2)}%</span>
+        <span className="paytable__rtp">Pays back {(tidePool.tideRtp(sea) * 100).toFixed(2)}%</span>
       </div>
       <div className={`card-set card-set--${cards.length} casino__cards`}>
         {cards.map((card, i) => {

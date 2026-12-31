@@ -14,6 +14,7 @@ import { GameHeader, Stage } from '../ui/Stage.tsx';
 import { botReactionMs, botRoster } from './bots.ts';
 import { makeCode, maxCardsFor } from './live/protocol.ts';
 import { Caller, Feed, PlayerCards, Results, RoomStat } from './RoomParts.tsx';
+import { stagePrizes } from './stagePrizes.ts';
 import './rooms.css';
 
 const ME = 'me';
@@ -238,7 +239,7 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
           />
           <RoomStat label={room.phase === 'selling' ? 'Card' : 'Balls'} value={room.phase === 'selling' ? config.cardPrice : room.drawn.length} />
           {'jackpot' in config && config.jackpot && (
-            <RoomStat className="room-stat--jackpot" label={`Jackpot ≤${config.jackpot.withinBalls} balls`} value={formatCoins(jackpot)} />
+            <RoomStat className="room-stat--jackpot" label={`Jackpot in ${config.jackpot.withinBalls} balls`} value={formatCoins(jackpot)} />
           )}
         </div>
 
@@ -247,13 +248,12 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
             <h2>{isDuel ? 'Duel lobby' : 'Practice room'}</h2>
             <p>
               {isDuel
-                ? 'Same balls, no auto-daub. Tap your numbers and hit BINGO first — false calls lock you out.'
-                : `Stages: ${config.stages.map((s) => `${s.pattern.name} ${Math.round(s.share * 100)}%`).join(' → ')}. Cards daub themselves.`}
+                ? 'Same balls, no auto-daub. Tap your numbers and hit BINGO first. False calls lock you out.'
+                : `${stagePrizes(config)} Your cards mark themselves.`}
             </p>
             <p className="small-note">
-              {room.players.length - 1} labelled bot{room.players.length > 2 ? 's' : ''} 🤖 are playing with you. Pool =
-              {' '}
-              {Math.round(config.payoutRate * 100)}% of card sales, in {TABLE_NAME[table]}.
+              {room.players.length > 2 ? `${room.players.length - 1} practice bots 🤖 play` : 'A practice bot 🤖 plays'} with you. Prizes are{' '}
+              {Math.round(config.payoutRate * 100)}% of the {TABLE_NAME[table]} spent on cards.
             </p>
             <div className="room__buy">
               {Array.from({ length: maxCardsFor(config) - me.cards.length }, (_, i) => i + 1)
@@ -269,7 +269,7 @@ export default function RoomGame({ preset }: { preset: RoomPresetId }) {
             </p>
             {phase === 'lobby' && (
               <button type="button" className="room__link" onClick={() => (sfx.click(), go({ name: 'live', code: makeCode(), host: true, preset }))}>
-                🌐 Play with friends instead — open a room and share the code
+                🌐 Play with friends instead: open a room and share the code
               </button>
             )}
           </div>

@@ -94,7 +94,7 @@ export default function VideoBingo() {
                 Extra ball {formatCoins(offer.price)}
               </GreenButton>
               <GreenButton tone="gold" onClick={() => finish(round!)}>
-                Collect
+                Collect {formatCoins(videoBingo.videoWinnings(round!))}
               </GreenButton>
             </>
           ) : (
@@ -132,7 +132,7 @@ export default function VideoBingo() {
         <div className="extra-offer anim-pop">
           <b>🗿 Extra ball {round!.extraBalls + 1}/{videoBingo.VIDEO_MAX_EXTRA}</b>
           <span>
-            Expected value {formatCoins(Math.round(offer.ev))} · price {formatCoins(offer.price)} (EV ÷ {videoBingo.EXTRA_BALL_RTP * 100}%)
+            Costs {formatCoins(offer.price)}, worth about {formatCoins(Math.round(offer.ev))} on average
           </span>
         </div>
       )}

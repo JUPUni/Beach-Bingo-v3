@@ -13,7 +13,7 @@ const RISKS: readonly KenoRisk[] = ['low', 'medium', 'high'];
 export default function Keno() {
   const { stake, setStake, placeBet, settle, covers, owe, alive } = useWager('keno', 25);
   const commitment = useGame((s) => s.fairness.commitment);
-  const [risk, setRisk] = useState<KenoRisk>('medium');
+  const [risk, setRisk] = useState<KenoRisk>('low');
   const [picks, setPicks] = useState<number[]>([]);
   const [result, setResult] = useState<KenoResult | null>(null);
   const [shown, setShown] = useState(0);
@@ -35,26 +35,30 @@ export default function Keno() {
     });
   };
 
+  const quickPick = () => keno.kenoQuickPick(5 + mathRng.int(6), mathRng);
+
   const play = async () => {
     if (busy) return;
-    if (!picks.length) return toast('Pick at least one shell (or tap Quick pick)');
+    // Nothing picked yet: the round picks for you, so the big button always plays.
+    let chosen = picks;
+    if (!chosen.length) setPicks((chosen = quickPick()));
     if (!placeBet(stake)) return;
     setBusy(true);
     setWin(null);
     const round = newRound('keno');
     setNonce(round.seed.nonce);
-    const res = keno.playKeno(picks, risk, stake, round.rng('draw'));
+    const res = keno.playKeno(chosen, risk, stake, round.rng('draw'));
     owe(res.payout);
     setResult(res);
     for (let i = 1; i <= res.drawn.length; i++) {
       setShown(i);
-      if (picks.includes(res.drawn[i - 1]!)) sfx.daub();
+      if (chosen.includes(res.drawn[i - 1]!)) sfx.daub();
       else sfx.ball();
       await sleep(170);
       if (!alive()) return;
     }
     settle(res.payout);
-    round.log(`${res.catches}/${picks.length} caught → ${res.payout}`);
+    round.log(`${res.catches}/${chosen.length} caught → ${res.payout}`);
     if (res.payout > 0) setWin({ amount: res.payout, mult: res.multiplier });
     else sfx.miss();
     setBusy(false);
@@ -72,7 +76,7 @@ export default function Keno() {
         <>
           <StakePicker value={stake} options={COIN_STAKES} onChange={setStake} disabled={busy} />
           <GreenButton onClick={play} disabled={busy} className="casino__go">
-            {busy ? '…' : covers(stake) ? 'Draw 10 · Free game' : 'Draw 10'}
+            {busy ? '…' : covers(stake) ? 'Draw · Free game' : `Draw ${stake}`}
           </GreenButton>
         </>
       }
@@ -82,7 +86,7 @@ export default function Keno() {
         <FairChip nonce={nonce} commitment={commitment} />
       </div>
       <div className="casino__row">
-        <button type="button" className="fair-chip" disabled={busy} onClick={() => (setResult(null), setPicks(keno.kenoQuickPick(5 + mathRng.int(6), mathRng)))}>
+        <button type="button" className="fair-chip" disabled={busy} onClick={() => (setResult(null), setPicks(quickPick()))}>
           🎲 Quick pick
         </button>
         <span className="pill">
@@ -111,16 +115,18 @@ export default function Keno() {
       </div>
       {picks.length > 0 && (
         <div className="keno-pays" aria-label="Payouts by catches">
-          {table.map((m, k) => (
-            <span key={k} className={k === caught ? 'is-hit' : ''}>
-              {k}🐚
-              <b>{m ? `${m}×` : '—'}</b>
-            </span>
-          ))}
+          {table.map((m, k) =>
+            m ? (
+              <span key={k} className={k === caught ? 'is-hit' : ''}>
+                {k}🐚
+                <b>{m}×</b>
+              </span>
+            ) : null,
+          )}
         </div>
       )}
       <p className="casino__foot small-note">
-        RTP {(keno.kenoRtp(table.length ? table : [0], Math.max(1, picks.length)) * 100 || 96).toFixed(1)}% · exact hypergeometric odds
+        {picks.length ? 'Catch the glowing shells to win. ' : 'Pick up to 10 shells. 10 are drawn, and every catch pays more. '}Pays back {(keno.kenoRtp(table.length ? table : [0], Math.max(1, picks.length)) * 100 || 96).toFixed(1)}% on average.
       </p>
       {win && <WinBanner amount={win.amount} multiplier={win.mult} onDone={onDone} />}
     </CasinoShell>

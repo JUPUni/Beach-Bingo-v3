@@ -72,6 +72,8 @@ export const BingoGrid = memo(function BingoGrid({
               className={cls}
               disabled={!onCell}
               onPointerDown={onCell ? () => onCell(i) : undefined}
+              // A press already daubed; detail 0 is the keyboard or a screen reader, which has no pointer.
+              onClick={onCell ? (e) => e.detail === 0 && onCell(i) : undefined}
               aria-label={value === FREE ? 'Free space' : `${value}${isMarked ? ', daubed' : ''}`}
               aria-pressed={isMarked}
             >

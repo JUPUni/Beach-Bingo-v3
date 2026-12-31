@@ -102,7 +102,7 @@ export default function CrabDig() {
             {round?.status === 'bitten' ? 'PINCHED!' : `${(current || 1).toFixed(2)}×`}
           </b>
           <small>
-            {dugSafe} safe digs · next {next.toLocaleString('en-US')}× · {round?.crabs ?? crabs} crabs hidden
+            {dugSafe} safe dig{dugSafe === 1 ? '' : 's'} · next {next.toLocaleString('en-US')}× · {round?.crabs ?? crabs} crabs hidden
           </small>
         </div>
       </div>
@@ -120,7 +120,7 @@ export default function CrabDig() {
                 type="button"
                 className={`dig-cell ${dug ? 'is-dug' : ''} ${dug && crab ? 'is-crab' : ''} ${reveal && !dug ? 'is-reveal' : ''}`}
                 disabled={!digging || isCentre || dug}
-                onPointerDown={() => onCell(i)}
+                onClick={() => onCell(i)}
                 aria-label={isCentre ? 'Free space' : `Square ${i + 1}`}
               >
                 {isCentre ? '🌴' : dug ? (crab ? '🦀' : <span className="dig-cell__num">{value}</span>) : reveal ? '🦀' : ''}
@@ -129,7 +129,7 @@ export default function CrabDig() {
           })}
         </div>
       </div>
-      <p className="casino__foot small-note">Every stopping point returns {(crabDig.DIG_RTP * 100).toFixed(0)}% on average. Lines are just for show — only digs count.</p>
+      <p className="casino__foot small-note">Every stopping point returns {(crabDig.DIG_RTP * 100).toFixed(0)}% on average.</p>
       {win && <WinBanner amount={win.amount} multiplier={win.mult} onDone={onDone} />}
     </CasinoShell>
   );

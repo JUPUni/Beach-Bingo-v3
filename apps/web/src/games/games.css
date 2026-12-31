@@ -42,11 +42,11 @@
   flex-wrap: wrap;
 }
 
+/* Never shorter than what it holds: on a short phone the page scrolls, the caption no longer lands on the cards. */
 .casino__cards {
-  flex: 1;
+  flex: 1 0 auto;
   display: grid;
   place-items: center;
-  min-height: 0;
 }
 
 .casino__hint {
@@ -370,14 +370,13 @@
 
 .keno-pays {
   display: flex;
-  gap: 0.3rem;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  gap: 0.4rem;
 }
 
 .keno-pays span {
   flex: 1;
-  min-width: 3.8rem;
+  min-width: 5.6rem;
   padding: 0.3rem 0.2rem;
   border-radius: 0.8rem;
   background: rgb(18 27 67 / 0.8);
@@ -599,4 +598,24 @@
   font-weight: 400;
   font-size: 2.2rem;
   color: var(--c-gold-light);
+}
+
+/* ---------- Short screens ---------- */
+/* A phone's browser with its bars showing, and every desktop window: the big boards give up a little
+   so the last row stays above the controls. */
+@media (min-aspect-ratio: 1/2) {
+  .casino__cards .grid--lg {
+    --cell: 4.9rem;
+    --gap: 0.4rem;
+  }
+
+  .dig-board {
+    grid-template-columns: repeat(5, 5.4rem);
+    padding: 0.7rem;
+  }
+
+  .dig-cell {
+    width: 5.4rem;
+    height: 5.4rem;
+  }
 }

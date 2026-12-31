@@ -12,7 +12,8 @@ import { COIN_STAKES, sleep, useWager } from './wager.ts';
 export default function Blitz() {
   const { stake, setStake, placeBet, settle, covers, owe, alive } = useWager('blitz', 25);
   const commitment = useGame((s) => s.fairness.commitment);
-  const [target, setTarget] = useState(22);
+  // Opens on the even bet (about half the rounds pay double): a first round at 22 lost 19 times in 20.
+  const [target, setTarget] = useState(28);
   const [result, setResult] = useState<BlitzResult | null>(null);
   const [shown, setShown] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -89,7 +90,7 @@ export default function Blitz() {
           onChange={(e) => (setTarget(Number(e.target.value)), setResult(null))}
           aria-label="Target ball"
         />
-        <small>Win chance {(chance * 100).toFixed(chance < 0.01 ? 3 : 1)}% · RTP {(blitz.BLITZ_RTP * 100).toFixed(0)}%</small>
+        <small>Win chance {(chance * 100).toFixed(chance < 0.01 ? 3 : 1)}% · pays back {(blitz.BLITZ_RTP * 100).toFixed(0)}% on average</small>
       </div>
       <div className="casino__cards">
         {result ? (

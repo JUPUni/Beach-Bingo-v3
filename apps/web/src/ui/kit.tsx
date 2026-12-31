@@ -278,7 +278,8 @@ export function Counter({ value, duration = 600, format = (n: number) => n.toLoc
     const ms = lessMotion() ? 0 : duration;
     let raf = 0;
     const step = (t: number) => {
-      const k = ms > 0 ? Math.min(1, (t - start) / ms) : 1;
+      // A frame can carry a time from before `start`: unclamped, the balance would first run the wrong way.
+      const k = ms > 0 ? Math.min(1, Math.max(0, (t - start) / ms)) : 1;
       setShown(Math.round(from + (value - from) * (1 - (1 - k) ** 3)));
       if (k < 1) raf = requestAnimationFrame(step);
     };

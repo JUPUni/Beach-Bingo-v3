@@ -65,8 +65,8 @@ export default function ModeList({ kind }: { kind: Extract<ModeKind, 'house' | '
           <button
             key={mode.id}
             type="button"
-            className="panel mode-card anim-pop"
-            style={{ animationDelay: `${i * 0.05}s` }}
+            className="panel mode-card anim-rise"
+            style={{ animationDelay: `${i * 0.03}s` }}
             onClick={() => {
               sfx.click();
               go({ name: 'game', mode: mode.id });
@@ -79,7 +79,7 @@ export default function ModeList({ kind }: { kind: Extract<ModeKind, 'house' | '
               <span className="mode-card__meta">
                 <span>👥 {mode.players}</span>
                 <span>⏱ {mode.roundTime}</span>
-                <span>{kind === 'house' ? 'RTP' : 'Pays'} {mode.returnToPlayer}</span>
+                <span>{kind === 'house' ? 'Pays back' : 'Pays'} {mode.returnToPlayer}</span>
               </span>
             </span>
             <span className="mode-card__go">›</span>

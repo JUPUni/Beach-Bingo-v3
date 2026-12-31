@@ -132,7 +132,7 @@ export default function Royale() {
               </div>
               <div className="room-stat">
                 <small>Castles left</small>
-                <b>{alive.length}</b>
+                <b>{state.finished ? 1 : alive.length}</b>
               </div>
               <div className="room-stat">
                 <small>Pool</small>
@@ -159,7 +159,7 @@ export default function Royale() {
                 <li key={p.id} className={`${p.id === 'me' ? 'is-me' : ''} ${p.place ? 'is-out' : ''}`}>
                   <span>{p.place === 1 ? '👑' : p.place ? `#${p.place}` : '🏰'}</span>
                   <b>{p.name}</b>
-                  <em>{popcount(p.marked) - 1}▣</em>
+                  <em>{popcount(p.marked) - 1} hits</em>
                 </li>
               ))}
             </ol>

@@ -15,6 +15,7 @@ import type { LiveRoomMachine } from './live/machine.ts';
 import { inviteLink, makeCode, maxCardsFor } from './live/protocol.ts';
 import { useLiveRoom } from './live/useLiveRoom.ts';
 import { Caller, Feed, PlayerCards, Results, RoomStat } from './RoomParts.tsx';
+import { stagePrizes } from './stagePrizes.ts';
 import './rooms.css';
 
 /** Staked rooms need the flag and a deployed escrow program; the wallet code loads only then. */
@@ -146,8 +147,8 @@ export default function LiveRoom({ code, host, preset }: { code: string; host: b
         <h2>Room {code}</h2>
         <p>
           {isDuel
-            ? 'Same balls, no auto-daub. Tap your numbers and hit BINGO first — false calls lock you out.'
-            : `Stages: ${config.stages.map((s) => `${s.pattern.name} ${Math.round(s.share * 100)}%`).join(' → ')}. Cards daub themselves.`}{' '}
+            ? 'Same balls, no auto-daub. Tap your numbers and hit BINGO first. False calls lock you out.'
+            : `${stagePrizes(config)} Your cards mark themselves.`}{' '}
           Everyone sees the same balls, and every phone checks every win.
         </p>
         {m.stakeRefused && <p className="small-note">This room plays for a stake on chain, which this app does not join.</p>}
